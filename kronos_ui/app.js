@@ -173,7 +173,7 @@ let source = view !== 'backtest' || route.searchParams.get('market') === 'nas100
     : (route.searchParams.get('file') || DEMO)
 let current = null, currentFc = null, runs = [], forecasts = []
 let busy = false, modelStatus = null, choice = null, ready = false
-let feed = null, feedOK = false, fetching = false, liveTimer = null
+let feed = null, feedOK = false, pendingFeed = null, liveTimer = null
 let settings = {
     model: 'kronos-small', device: 'cuda', temperature: 1, top_p: .9,
     sample_count: 3, lookback: 380, pred_len: 120,
@@ -214,7 +214,7 @@ function formatDurationLabel(barsCount, stepMs) {
 
 const lab = createLab({
     root: $('labSection'),
-    api, note, esc, fmt, dt,
+    api, note, esc, fmt, dt, ensureModel,
     getContext: () => ({
         symbolId, symbolName: symSpec(symbolId).name, interval, source,
         isVest: isVestSource(source), settings, symbols: SYMBOLS
@@ -338,7 +338,7 @@ function refreshTitle() {
     text('timeRangeText', hasCustom ? '已選區間' : '自選時間')
 
     $('options').hidden = !isVest && !isFc
-    text('settingsText', modelName(settings.model) + ' · ' + (isFc ? settings.fc_samples : settings.sample_count) + '路徑')
+    text('settingsText', modelName(settings.model) + ' · ' + (isLab ? device(settings.device) : (isFc ? settings.fc_samples : settings.sample_count) + '路徑'))
     $('settings').title = modelName(settings.model) + ' · ' + device(settings.device)
 
     let label = '開始回測', iconName = 'play'
@@ -395,7 +395,6 @@ function switchSymbol(nextSym) {
     history.pushState(null, '', buildUrl(view, source, interval, symbolId))
     note()
     if (view === 'live') {
-        feed = null; feedOK = false; text('state', '載入 ' + symSpec(symbolId).name + ' 中'); show('countdown', false)
         refreshTitle(); refreshFeed(true)
     } else if (view === 'forecast') {
         refreshTitle(); restoreForecast(source, null, true)
@@ -414,7 +413,6 @@ function switchInterval(nextTf) {
     history.pushState(null, '', buildUrl(view, source, interval, symbolId))
     renderLiveSpans(); renderFcLenBar(); scheduleLivePolling(); note()
     if (view === 'live') {
-        feed = null; feedOK = false; text('state', '切換 ' + IV_MAP[interval].label + ' 行情中'); show('countdown', false)
         refreshTitle(); refreshFeed(true)
     } else if (view === 'forecast') {
         currentFc = null; refreshTitle(); restoreForecast(source)
@@ -433,7 +431,7 @@ function switchView(nextView, fromPop = false) {
     }
     if (!fromPop) history.pushState(null, '', buildUrl(view, source, interval, symbolId))
     renderFcLenBar(); refreshTitle()
-    if (view === 'live') { feedPlot.resize(); refreshFeed() }
+    if (view === 'live') { refreshFeed(); feedPlot.resize() }
     else if (view === 'forecast') {
         if (currentFc && currentFc.source === source) fcPlot.draw()
         else { currentFc = null; refreshTitle(); restoreForecast(source, null, true) }
@@ -824,16 +822,20 @@ function forecastConfigDialog() {
     on('fcCfgOnly', () => saveCfg(false)); on('fcCfgRun', () => saveCfg(true))
 }
 
+async function ensureModel() {
+    const status = await api('model-status')
+    if (!status.loaded || status.model_key !== settings.model || status.current_model.device.split(':')[0] !== settings.device) {
+        note('正在載入 ' + modelName(settings.model) + '…')
+        await api('load-model', {model_key: settings.model, device: settings.device})
+    }
+}
+
 async function runForecast(fresh = true) {
     if (busy || !ready) return
     busy = true; ++seq; refreshTitle(); window.scrollTo(0, 0)
     const isVest = isVestSource(source), tfSpec = IV_MAP[interval] || IV_MAP['5m']
     try {
-        const status = await api('model-status')
-        if (!status.loaded || status.model_key !== settings.model || status.current_model.device.split(':')[0] !== settings.device) {
-            note('正在載入 ' + modelName(settings.model) + '…')
-            await api('load-model', {model_key: settings.model, device: settings.device})
-        }
+        await ensureModel()
         const ctx = maxContextFor(settings.model), lb = Math.min(settings.fc_lookback, ctx), pl = Math.min(settings.fc_pred_len, Math.min(240, ctx))
         const body = {
             lookback: lb, pred_len: pl, temperature: settings.temperature, top_p: settings.top_p,
@@ -896,6 +898,7 @@ function settingDialog() {
         if (settings.fc_lookback > ctx) settings.fc_lookback = ctx
         try { localStorage.setItem(prefs, JSON.stringify(settings)) } catch {}
         modal.close(); refreshTitle()
+        if (view === 'lab') lab.render()
     })
 }
 on('settings', settingDialog)
@@ -1217,11 +1220,7 @@ async function run(fresh = true) {
         const effPredLen = Math.min(predLen, Math.min(360, maxContextFor(settings.model)))
         const index = activeChoice ? activeChoice.index : (info.rows - effLookback - effPredLen)
         if (index < 0 || index + effLookback + effPredLen > info.rows) throw Error('資料筆數不足（目前 ' + info.rows + ' 根，需要 ' + (effLookback + effPredLen) + ' 根）。')
-        const status = await api('model-status')
-        if (!status.loaded || status.model_key !== settings.model || status.current_model.device.split(':')[0] !== settings.device) {
-            note('正在載入 ' + modelName(settings.model) + '…')
-            await api('load-model', {model_key: settings.model, device: settings.device})
-        }
+        await ensureModel()
         note(modelName(settings.model) + ' 正在回測 ' + dt(info.times[index + effLookback]) + ' 至 ' + dt(info.times[index + effLookback + effPredLen - 1]) + '（輸入 ' + effLookback + ' → 比對 ' + effPredLen + '，取樣 ' + settings.sample_count + ' 次）…')
         const d = await api('predict', {
             file_path: file.path, lookback: effLookback, pred_len: effPredLen, start_date: info.times[index],
@@ -1279,13 +1278,32 @@ function updateCountdown() {
 }
 setInterval(updateCountdown, 1000)
 
+function clearLiveQuote() {
+    feed = null; feedOK = false
+    feedPlot.clear()
+    text('price', '—')
+    for (const id of ['priceMove', 'ohlc', 'liveStamp', 'vwap', 'vwma', 'ema20', 'ema50', 'boll', 'volume']) text(id, '')
+    show('countdown', false)
+    q('#liveSpans button, #liveCustomSpan').forEach(btn => btn.classList.remove('on'))
+    const label = symSpec(symbolId).name + ' ' + IV_MAP[interval].label
+    text('state', '載入 ' + label + ' 行情中')
+    $('state').classList.remove('bad')
+    $('liveCanvas').setAttribute('aria-label', label + ' 即時 K 線。拖曳平移，滾輪縮放，雙擊重設。')
+    refreshTitle()
+}
+
 async function refreshFeed(force = false) {
-    if (view !== 'live' || fetching || busy) return
-    const reqInterval = interval, reqSym = symbolId
-    fetching = true; $('refresh').disabled = true
+    if (view !== 'live' || busy) return
+    if (pendingFeed?.symbolId === symbolId && pendingFeed.interval === interval) return
+    if (feed?.symbol_id !== symbolId || feed.interval !== interval) clearLiveQuote()
+    // A → B → A can have two A requests in flight. Only the newest owns the UI.
+    const req = {symbolId, interval}
+    const isCurrent = () => pendingFeed === req && view === 'live' && !busy && req.interval === interval && req.symbolId === symbolId
+    pendingFeed = req; $('refresh').disabled = true
     try {
-        const d = await api('vest-bars?symbol=' + encodeURIComponent(reqSym) + '&interval=' + encodeURIComponent(reqInterval) + (force ? '&force=1' : ''))
-        if (view !== 'live' || busy || reqInterval !== interval || reqSym !== symbolId) return
+        const d = await api('vest-bars?symbol=' + encodeURIComponent(req.symbolId) + '&interval=' + encodeURIComponent(req.interval) + (force ? '&force=1' : ''))
+        if (!isCurrent()) return
+        if (d.symbol_id !== req.symbolId || d.interval !== req.interval) throw Error('行情標的或週期不符')
         const b = d.bars, last = b.at(-1), step = d.step_ms || 300_000, dec = Math.max(d.decimals ?? 2, 3)
         const stale = d.received - last[0] >= Math.max(step * 2, 600_000)
         const prior = b.find(r => r[0] === last[0] - 86_400_000) || (b.length > 1 ? b[b.length - 2] : null)
@@ -1303,11 +1321,15 @@ async function refreshFeed(force = false) {
         else if ($('note').dataset.feed) note()
         $('note').dataset.feed = feedOK ? '' : 'error'
     } catch {
-        if (view !== 'live' || busy || reqInterval !== interval || reqSym !== symbolId) return
+        if (!isCurrent()) return
         feedOK = false; text('state', '連線中斷'); $('state').className = 'bad'
         note('無法取得最新行情，稍後會自動重試。' + (feed ? '目前保留上次更新的資料。' : ''), true)
         $('note').dataset.feed = 'error'
-    } finally { fetching = false; $('refresh').disabled = false; refreshTitle() }
+    } finally {
+        if (pendingFeed === req) {
+            pendingFeed = null; $('refresh').disabled = false; refreshTitle()
+        }
+    }
 }
 on('refresh', () => refreshFeed(true))
 document.addEventListener('visibilitychange', () => { if (!document.hidden && view === 'live') refreshFeed() })
@@ -1318,6 +1340,10 @@ async function boot() {
     try {
         const [status, rec, fcRec] = await Promise.all([api('model-status'), api('run-history'), api('forecasts')])
         modelStatus = status
+        if (status.dashboard !== 6) {
+            note('畫面和服務版本不同，請關閉舊版 Kronos 服務視窗，再執行 start_kronos.bat。', true)
+            return
+        }
         if (status.symbols?.length) {
             SYMBOLS = status.symbols
             SYM_MAP = Object.fromEntries(SYMBOLS.map(s => [s.id, s]))

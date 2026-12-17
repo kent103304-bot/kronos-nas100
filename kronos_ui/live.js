@@ -391,6 +391,14 @@ export function makeLive(canvas, report) {
         draw();
     }
 
+    function clear() {
+        bars = [];
+        pendingTap = null;
+        reset();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+
     function setRange(fromMs, toMs) {
         if (!bars.length) return {ok: false};
         const lo = Math.min(fromMs, toMs), hi = Math.max(fromMs, toMs);
@@ -565,7 +573,7 @@ export function makeLive(canvas, report) {
     const observer = new ResizeObserver(schedule);
     observer.observe(canvas);
     return {
-        update, reset, setRange, getBounds, resize: draw,
+        update, clear, reset, setRange, getBounds, resize: draw,
         toggle(key, on) {
             if (!Object.hasOwn(layers, key)) return;
             layers[key] = on == null ? !layers[key] : Boolean(on);

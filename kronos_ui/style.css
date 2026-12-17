@@ -37,10 +37,26 @@ nav a.on,.tabs button.on{color:var(--cyan)}nav a.on:after,.tabs>button.on:after{
 .labtabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
 .labtabs button{padding:8px 16px;border-radius:9px;border:1px solid #293647;background:#101620;color:var(--muted);font-size:13px;font-weight:600}
 .labtabs button.on{border-color:#357c70;background:#15312e;color:var(--cyan)}
+.labbody .heading,.labbody .head,.labbody .foot{flex-wrap:wrap}
+.labbody .foot small{display:block;flex:1 1 300px;line-height:1.65}
+.bench-details summary{cursor:pointer;color:var(--cyan);padding:12px var(--edge);border-top:1px solid var(--rule)}
+.labbody .checkgroup input,.labbody .chklabel input{accent-color:var(--cyan)}
+.labbody .tablewrap .miss{white-space:normal;text-align:left}
+.labbody .tablewrap th,.labbody .tablewrap td{padding-inline:clamp(8px,1.15vw,18px)}
+.labbody .metrics strong{overflow-wrap:anywhere}
 .labform{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:12px 16px;padding:16px var(--edge)}
 .labform>label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
 .labform>label input[type=number],.labform>label select{width:100%;max-width:100%;min-width:0}
 .labform .chklabel{flex-direction:row;align-items:center;gap:8px;color:#c9d6e8;font-size:13px;grid-column:span 2}
+@media(max-width:510px){.labform{grid-template-columns:repeat(2,minmax(0,1fr))}.labtabs{display:grid;grid-template-columns:1fr 1fr}.labtabs button{padding:8px 3px}.labbody .head .heading{flex-direction:column;align-items:start}}
+@media(max-width:590px){
+    header .bar{height:auto;min-height:52px;gap:10px;flex-wrap:wrap}
+    header nav{order:3;width:100%;height:40px;justify-content:space-between;gap:4px}
+    header .brand b,header .tools span{display:inline}
+    header .brand{font-size:18px}
+    header .brand,header .tools{padding-top:10px}
+    #tfBar{overflow-x:auto;max-width:calc(100vw - 2 * var(--gap))}
+}
 .checkgroup{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;font-size:13px;color:#c9d6e8;padding:4px 0}
 .checkgroup>span{font-size:12px;color:var(--muted);font-weight:600;min-width:64px}
 .checkgroup label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}

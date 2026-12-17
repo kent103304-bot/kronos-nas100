@@ -95,7 +95,7 @@ def _eval_window(predictor, df, start_idx, lookback, pred_len, sample_count=3, t
     dp = np.diff(p_seq)
     dir_acc = float(np.mean((da * dp > 0) | ((da == 0) & (dp == 0))) * 100.0)
 
-    trend_hit = bool((actual_close[-1] - anchor_close) * (mean_close[-1] - anchor_close) >= 0)
+    trend_hit = bool(np.sign(actual_close[-1] - anchor_close) == np.sign(mean_close[-1] - anchor_close))
     return {
         'mae': mae,
         'mape': mape,
@@ -109,7 +109,34 @@ def _eval_window(predictor, df, start_idx, lookback, pred_len, sample_count=3, t
     }
 
 
-def install(app, ui, get_active_key, set_active_key):
+def _eval_windows(predictor, df, lookback, pred_len, window_count, sample_count):
+    """Score the same non-overlapping target bars for every model on this interval."""
+    first = len(df) - lookback - window_count * pred_len
+    if first < 0:
+        raise ValueError(f'需要 {lookback + window_count * pred_len} 根 K 線，目前只有 {len(df)} 根。')
+    windows = [
+        _eval_window(predictor, df, first + i * pred_len, lookback, pred_len, sample_count)
+        for i in range(window_count)
+    ]
+    if not all(math.isfinite(w[k]) for w in windows for k in ('mae', 'mape', 'rmse')):
+        raise ValueError('評測產生無效數值，請確認行情與模型。')
+    mapes = [w['mape'] for w in windows]
+    # Each window contributes exactly pred_len bars. Pool squared errors before taking the root.
+    return {
+        **{k: float(np.mean([w[k] for w in windows])) for k in ('mae', 'mape', 'dir_acc', 'in_band_pct')},
+        'rmse': math.sqrt(sum(w['rmse'] ** 2 for w in windows) / window_count),
+        'mape_std': float(np.std(mapes)),
+        'mape_min': min(mapes),
+        'mape_max': max(mapes),
+        'trend_hits': sum(w['trend_hit'] for w in windows),
+        'elapsed_sec': round(sum(w['elapsed_sec'] for w in windows), 2),
+        'from_time': windows[0]['from_time'],
+        'to_time': windows[-1]['to_time'],
+        'windows': windows,
+    }
+
+
+def install(app, ui, get_active_key):
     @app.get('/lab')
     def lab_page():
         return send_file(ROOT / 'kronos_ui' / 'index.html', max_age=0, conditional=False)
@@ -131,7 +158,10 @@ def install(app, ui, get_active_key, set_active_key):
             sample_count = max(1, min(8, int(body.get('sample_count', 5))))
             min_consensus = max(0.5, min(1.0, float(body.get('min_consensus', 0.6))))
             min_expected_pct = max(0.0, min(5.0, float(body.get('min_expected_pct', 0.05))))
-            fee_bps = max(0.0, min(100.0, float(body.get('fee_bps', 4.0))))
+            fee_bps = float(body.get('fee_bps', 4.0))
+            slippage_bps = float(body.get('slippage_bps', 1.0))
+            if not (0 <= fee_bps <= 100 and 0 <= slippage_bps <= 100):
+                return jsonify(error='來回手續費與單邊滑價各需介於 0 至 100 個基點。'), 400
             initial_capital = max(100.0, min(10_000_000.0, float(body.get('initial_capital', 10000.0))))
             leverage = max(1.0, min(10.0, float(body.get('leverage', 1.0))))
             allow_short = bool(body.get('allow_short', True))
@@ -152,8 +182,18 @@ def install(app, ui, get_active_key, set_active_key):
             steps = max(3, (len(df) - lookback) // horizon)
 
         req_cols = ['open', 'high', 'low', 'close'] + (['volume'] if 'volume' in df.columns else [])
-        start_anchor = len(df) - horizon * steps  # index of first entry bar's next-step start
-        first_price = float(df.iloc[start_anchor - 1]['close'])
+        start_anchor = len(df) - horizon * steps
+        window = df.iloc[start_anchor - lookback:]
+        if not window['timestamps'].is_monotonic_increasing or not window['timestamps'].is_unique:
+            return jsonify(error='回測資料的時間必須依序遞增且不可重複。'), 400
+        prices = window[['open', 'high', 'low', 'close']].to_numpy(dtype=float)
+        if not np.isfinite(prices).all() or (prices <= 0).any():
+            return jsonify(error='回測資料含有無效價格，請確認開高低收皆為正數。'), 400
+
+        slip = slippage_bps / 10_000
+        round_trip_fee = fee_bps / 10_000
+        # Buy and hold enters once at the first tradable open, without leverage.
+        bh_entry = float(df.iloc[start_anchor]['open']) * (1 + slip)
 
         equity = initial_capital
         peak_equity = initial_capital
@@ -161,7 +201,7 @@ def install(app, ui, get_active_key, set_active_key):
         trades = []
         skipped = 0
         curve = [{
-            'timestamp': df.iloc[start_anchor - 1]['timestamps'].isoformat(),
+            'timestamp': df.iloc[start_anchor]['timestamps'].isoformat(),
             'equity': round(equity, 2),
             'bh_equity': round(initial_capital, 2),
             'drawdown_pct': 0.0,
@@ -181,16 +221,15 @@ def install(app, ui, get_active_key, set_active_key):
                     ui.predictor, x_df, x_ts, y_ts, pred_len=horizon,
                     temperature=temperature, top_p=top_p, sample_count=sample_count,
                 )
-                entry_price = float(x_df['close'].iloc[-1])
-                exit_price = float(y_df['close'].iloc[-1])
-                entry_time = x_ts.iloc[-1].isoformat()
-                exit_time = y_ts.iloc[-1].isoformat()
-
+                # An opening gap affects execution only, never the prior signal.
+                signal_price = float(x_df['close'].iloc[-1])
                 end_closes = samples[:, -1, 3]
+                if not np.isfinite(end_closes).all():
+                    return jsonify(error='模型預測含有無效價格，請重新執行回測。'), 500
                 mean_target = float(np.mean(end_closes))
-                expected_pct = (mean_target - entry_price) / entry_price * 100.0
-                bull_ratio = float(np.mean(end_closes > entry_price))
-                bear_ratio = float(np.mean(end_closes < entry_price))
+                expected_pct = (mean_target - signal_price) / signal_price * 100.0
+                bull_ratio = float(np.mean(end_closes > signal_price))
+                bear_ratio = float(np.mean(end_closes < signal_price))
 
                 side = 'flat'
                 consensus = max(bull_ratio, bear_ratio)
@@ -201,8 +240,11 @@ def install(app, ui, get_active_key, set_active_key):
                     side = 'short'
                     consensus = bear_ratio
 
-                bh_equity = initial_capital * (exit_price / first_price)
-                if side == 'flat':
+                exit_time = y_ts.iloc[-1].isoformat()
+                exit_close = float(y_df['close'].iloc[-1])
+                # Value each point as a single liquidation of the original holding.
+                bh_equity = initial_capital * max(0.0, exit_close * (1 - slip) / bh_entry - round_trip_fee)
+                if side == 'flat' or equity == 0:
                     skipped += 1
                     curve.append({
                         'timestamp': exit_time,
@@ -212,10 +254,12 @@ def install(app, ui, get_active_key, set_active_key):
                     })
                     continue
 
-                raw_ret = (exit_price - entry_price) / entry_price
-                gross_pct = (raw_ret if side == 'long' else -raw_ret) * 100.0 * leverage
-                fee_pct = (fee_bps / 100.0) * leverage
-                net_pct = gross_pct - fee_pct
+                direction = 1 if side == 'long' else -1
+                entry_open = float(y_df['open'].iloc[0])
+                entry_price = entry_open * (1 + direction * slip)
+                exit_price = exit_close * (1 - direction * slip)
+                gross_pct = direction * (exit_price - entry_price) / entry_price * 100.0 * leverage
+                net_pct = max(-100.0, gross_pct - round_trip_fee * 100.0 * leverage)
                 pnl = equity * (net_pct / 100.0)
                 equity = max(0.0, equity + pnl)
                 peak_equity = max(peak_equity, equity)
@@ -224,11 +268,15 @@ def install(app, ui, get_active_key, set_active_key):
 
                 trades.append({
                     'step': s_idx + 1,
-                    'entry_time': entry_time,
+                    'signal_time': x_ts.iloc[-1].isoformat(),
+                    'signal_price': signal_price,
+                    'entry_time': y_ts.iloc[0].isoformat(),
                     'exit_time': exit_time,
                     'side': side,
                     'consensus_pct': round(consensus * 100.0, 1),
                     'expected_pct': round(expected_pct, 3),
+                    'entry_open': entry_open,
+                    'exit_close': exit_close,
                     'entry_price': entry_price,
                     'exit_price': exit_price,
                     'gross_pct': round(gross_pct, 3),
@@ -250,10 +298,9 @@ def install(app, ui, get_active_key, set_active_key):
         losses = [t for t in trades if t['pnl'] <= 0]
         gross_profit = sum(t['pnl'] for t in wins)
         gross_loss = abs(sum(t['pnl'] for t in losses))
-        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (99.9 if gross_profit > 0 else 0.0)
+        profit_factor = round(gross_profit / gross_loss, 2) if gross_loss > 0 else None
         total_ret_pct = (equity - initial_capital) / initial_capital * 100.0
-        last_price = float(df.iloc[-1]['close'])
-        bh_ret_pct = (last_price - first_price) / first_price * 100.0
+        bh_ret_pct = (bh_equity - initial_capital) / initial_capital * 100.0
         rets = [t['net_pct'] for t in trades]
         sharpe_like = (float(np.mean(rets)) / float(np.std(rets)) * math.sqrt(len(rets))) if len(rets) >= 2 and np.std(rets) > 1e-9 else None
 
@@ -272,6 +319,7 @@ def install(app, ui, get_active_key, set_active_key):
                 'min_consensus': min_consensus,
                 'min_expected_pct': min_expected_pct,
                 'fee_bps': fee_bps,
+                'slippage_bps': slippage_bps,
                 'initial_capital': initial_capital,
                 'leverage': leverage,
                 'allow_short': allow_short,
@@ -286,7 +334,7 @@ def install(app, ui, get_active_key, set_active_key):
                 'loss_trades': len(losses),
                 'skipped_windows': skipped,
                 'win_rate_pct': round(len(wins) / len(trades) * 100.0, 1) if trades else None,
-                'profit_factor': round(profit_factor, 2),
+                'profit_factor': profit_factor,
                 'avg_win_pct': round(float(np.mean([t['net_pct'] for t in wins])), 3) if wins else None,
                 'avg_loss_pct': round(float(np.mean([t['net_pct'] for t in losses])), 3) if losses else None,
                 'max_drawdown_pct': round(max_dd, 2),
@@ -304,91 +352,81 @@ def install(app, ui, get_active_key, set_active_key):
 
         try:
             sym = vest_nas100.normalize_symbol(body.get('symbol'))
-            req_models = [m for m in (body.get('models') or ['kronos-mini', 'kronos-small', 'kronos-base']) if m in ui.AVAILABLE_MODELS]
-            req_intervals = [vest_nas100.normalize_interval(i) for i in (body.get('intervals') or ['5m', '15m', '1h'])]
-            if not req_models or not req_intervals:
+            models = body.get('models', ['kronos-mini', 'kronos-small', 'kronos-base'])
+            intervals = body.get('intervals', ['5m', '15m', '1h'])
+            if not isinstance(models, list) or not isinstance(intervals, list) or not models or not intervals:
                 raise ValueError('請至少選擇一個模型與一個週期。')
+            if any(m not in ui.AVAILABLE_MODELS for m in models):
+                raise ValueError('不支援的模型。')
+            req_models = list(dict.fromkeys(models))
+            req_intervals = list(dict.fromkeys(vest_nas100.normalize_interval(i) for i in intervals))
             pred_len = max(12, min(120, int(body.get('pred_len', 48))))
             lookback = max(60, min(512, int(body.get('lookback', 300))))
             sample_count = max(1, min(5, int(body.get('sample_count', 3))))
-            device = body.get('device') or ('cuda' if ui.predictor is not None and 'cuda' in str(next(ui.predictor.model.parameters()).device) else 'cpu')
-        except (ValueError, TypeError) as e:
+            window_count = int(body.get('window_count', 3))
+            if not 2 <= window_count <= 10:
+                raise ValueError('評測區間數需介於 2 至 10。')
+            active_device = str(ui.predictor.device).split(':')[0] if ui.predictor is not None else 'cpu'
+            device = body.get('device') or active_device
+            if device not in ('cpu', 'cuda'):
+                raise ValueError('不支援的運算裝置。')
+        except (ValueError, TypeError, AttributeError) as e:
             return jsonify(error=str(e)), 400
 
-        # Ensure CSVs exist for every requested interval first
+        # Capture each series once. All models see identical windows for this interval.
         dfs = {}
+        required = lookback + pred_len * window_count
         for iv in req_intervals:
-            target = DATA / vest_nas100.filename_for(iv, sym)
             try:
-                if body.get('fresh', True) or not target.is_file():
-                    live_data = vest_nas100.pull(iv, force=True, symbol=sym)
-                    snap = vest_nas100.snapshot(live_data)
-                    target = Path(snap['file_path'])
-                df, err = ui.load_data_file(str(target))
-                if err or df is None or len(df) < lookback + pred_len:
-                    return jsonify(error=f'{sym} {iv} 資料不足（需要至少 {lookback + pred_len} 根）。'), 400
+                path, _, _ = _resolve_file({'symbol': sym, 'interval': iv, 'fresh': body.get('fresh', True)}, ui)
+                df, err = ui.load_data_file(path)
+                if err or df is None:
+                    return jsonify(error=f'無法讀取 {sym} {iv} 行情。'), 400
+                if len(df) < required:
+                    return jsonify(error=f'{sym} {iv} 只有 {len(df)} 根，評測 {window_count} 段需 {required} 根。請縮短輸入或比對根數，或減少區間數。'), 400
+                if not df.timestamps.is_monotonic_increasing or not df.timestamps.is_unique:
+                    return jsonify(error=f'{sym} {iv} 時間需由舊到新排列，且不能重複。'), 400
                 dfs[iv] = df
             except Exception as e:
                 return jsonify(error=f'無法準備 {sym} {iv} 行情：{e}'), 503
 
-        prev_model = get_active_key() or 'kronos-small'
-        prev_device = str(next(ui.predictor.model.parameters()).device).split(':')[0] if ui.predictor is not None else device
         results = []
-
-        try:
-            for m_key in req_models:
-                m_cfg = ui.AVAILABLE_MODELS[m_key]
-                eff_lb = min(lookback, m_cfg['context_length'])
-                # Load model only if different from currently active
-                cur_dev = str(next(ui.predictor.model.parameters()).device).split(':')[0] if ui.predictor is not None else None
-                if get_active_key() != m_key or cur_dev != device or ui.predictor is None:
-                    try:
-                        ui.tokenizer = ui.KronosTokenizer.from_pretrained(m_cfg['tokenizer_id'])
-                        ui.model = ui.Kronos.from_pretrained(m_cfg['model_id'])
-                        ui.predictor = ui.KronosPredictor(ui.model, ui.tokenizer, device=device, max_context=m_cfg['context_length'])
-                        set_active_key(m_key)
-                    except Exception as e:
-                        results.append({
-                            'model': m_key, 'model_name': m_cfg['name'], 'params': m_cfg['params'],
-                            'interval': '-', 'error': f'本機未快取或無法載入模型：{e}',
-                        })
-                        continue
-
-                for iv in req_intervals:
-                    df = dfs[iv]
-                    start_idx = len(df) - eff_lb - pred_len
-                    metrics = _eval_window(ui.predictor, df, start_idx, eff_lb, pred_len, sample_count=sample_count)
-                    results.append({
-                        'model': m_key,
-                        'model_name': m_cfg['name'],
-                        'params': m_cfg['params'],
-                        'interval': iv,
-                        'interval_label': vest_nas100.INTERVALS[iv]['label'],
-                        'lookback': eff_lb,
-                        'pred_len': pred_len,
-                        **metrics,
-                    })
-        finally:
-            # Restore original model if it changed during benchmark
-            if prev_model in ui.AVAILABLE_MODELS and (get_active_key() != prev_model):
+        for m_key in req_models:
+            cfg = ui.AVAILABLE_MODELS[m_key]
+            model_info = {'model': m_key, 'model_name': cfg['name'], 'params': cfg['params']}
+            # A temporary predictor leaves the user's active model and device untouched,
+            # including when another model is missing or inference fails.
+            if ui.predictor is not None and get_active_key() == m_key and active_device == device:
+                predictor = ui.predictor
+            else:
                 try:
-                    m_cfg = ui.AVAILABLE_MODELS[prev_model]
-                    ui.tokenizer = ui.KronosTokenizer.from_pretrained(m_cfg['tokenizer_id'])
-                    ui.model = ui.Kronos.from_pretrained(m_cfg['model_id'])
-                    ui.predictor = ui.KronosPredictor(ui.model, ui.tokenizer, device=prev_device, max_context=m_cfg['context_length'])
-                    set_active_key(prev_model)
-                except Exception:
-                    pass
+                    predictor = ui.KronosPredictor(
+                        ui.Kronos.from_pretrained(cfg['model_id']),
+                        ui.KronosTokenizer.from_pretrained(cfg['tokenizer_id']),
+                        device=device, max_context=cfg['context_length'],
+                    )
+                except Exception as e:
+                    results.append({**model_info, 'interval': '-', 'error': f'本機未快取或無法載入模型：{e}'})
+                    continue
+            for iv, df in dfs.items():
+                row = {**model_info, 'interval': iv, 'interval_label': vest_nas100.INTERVALS[iv]['label'],
+                       'lookback': lookback, 'pred_len': pred_len}
+                try:
+                    row.update(_eval_windows(predictor, df, lookback, pred_len, window_count, sample_count))
+                except Exception as e:
+                    row['error'] = f'評測未完成：{e}'
+                results.append(row)
+            del predictor
 
         valid = [r for r in results if 'error' not in r]
-        valid.sort(key=lambda r: (r['mape'], -r['dir_acc']))
+        valid.sort(key=lambda r: (r['mape'], r['mape_std'], -r['dir_acc']))
         failed = [r for r in results if 'error' in r]
         ranked = valid + failed
 
         BENCHMARKS.mkdir(parents=True, exist_ok=True)
         now_dt = datetime.now()
         report = {
-            'id': f"bench_{now_dt.strftime('%Y%m%d_%H%M%S')}.json",
+            'id': f"bench_{now_dt.strftime('%Y%m%d_%H%M%S_%f')}.json",
             'created': now_dt.isoformat(timespec='seconds'),
             'symbol_id': sym,
             'symbol_name': vest_nas100.SYMBOLS[sym]['name'],
@@ -396,6 +434,7 @@ def install(app, ui, get_active_key, set_active_key):
             'lookback': lookback,
             'pred_len': pred_len,
             'sample_count': sample_count,
+            'window_count': window_count,
             'results': ranked,
             'best': valid[0] if valid else None,
         }
@@ -411,6 +450,20 @@ def install(app, ui, get_active_key, set_active_key):
         except (OSError, ValueError):
             pass
         return jsonify(benchmarks=items)
+
+    train_pct, val_pct, batch_size = 85, 15, 16
+    default_lookback, default_pred_len = 256, 48
+
+    def finetune_min_rows(lookback, pred_len):
+        # CustomKlineDataset uses lookback + pred_len + 1 bars, and rejects
+        # max_start == 0. Training drops the last partial batch, validation doesn't.
+        window = lookback + pred_len + 1
+        train_min = math.ceil((window + batch_size - 1) * 100 / train_pct)
+        # Splitting at floor(n * train_ratio) leaves ceil(n * val_ratio) rows.
+        val_min = window * 100 // val_pct + 1
+        return max(train_min, val_min)
+
+    recommended_min_rows = finetune_min_rows(default_lookback, default_pred_len)
 
     @app.get('/api/finetune-status')
     def finetune_status():
@@ -431,7 +484,7 @@ def install(app, ui, get_active_key, set_active_key):
             'inventory': vest_nas100.describe_inventory(),
             'models': cached_models,
             'configs': configs,
-            'recommended_min_rows': 2000,
+            'recommended_min_rows': recommended_min_rows,
         })
 
     @app.post('/api/finetune-prepare')
@@ -445,8 +498,8 @@ def install(app, ui, get_active_key, set_active_key):
                 raise ValueError('不支援的模型。')
             epochs_tok = max(1, min(100, int(body.get('tokenizer_epochs', 15))))
             epochs_base = max(1, min(100, int(body.get('basemodel_epochs', 10))))
-            lookback = max(60, min(512, int(body.get('lookback', 256))))
-            pred_len = max(12, min(120, int(body.get('pred_len', 48))))
+            lookback = max(60, min(512, int(body.get('lookback', default_lookback))))
+            pred_len = max(12, min(120, int(body.get('pred_len', default_pred_len))))
         except (ValueError, TypeError) as e:
             return jsonify(error=str(e)), 400
 
@@ -457,8 +510,13 @@ def install(app, ui, get_active_key, set_active_key):
         df, err = ui.load_data_file(str(src_csv))
         if err or df is None:
             return jsonify(error=err or '無法讀取行情檔。'), 400
-        if len(df) < lookback + pred_len + 20:
-            return jsonify(error=f'目前僅有 {len(df)} 根，至少需要 {lookback + pred_len + 20} 根才可建立訓練集。'), 400
+        min_rows = finetune_min_rows(lookback, pred_len)
+        if len(df) < min_rows:
+            return jsonify(
+                error=f'目前有 {len(df):,} 根，依回看 {lookback} 根、預測 {pred_len} 根，'
+                      f'訓練與驗證至少需要 {min_rows:,} 根。請繼續收集行情或縮短視窗。',
+                rows=len(df), min_rows=min_rows,
+            ), 400
 
         # Ensure `amount` column exists as expected by finetune_csv
         if 'volume' not in df.columns:
@@ -490,14 +548,14 @@ data:
   predict_window: {pred_len}
   max_context: {m_cfg['context_length']}
   clip: 5.0
-  train_ratio: 0.85
-  val_ratio: 0.15
+  train_ratio: {train_pct / 100}
+  val_ratio: {val_pct / 100}
   test_ratio: 0.0
 
 training:
   tokenizer_epochs: {epochs_tok}
   basemodel_epochs: {epochs_base}
-  batch_size: 16
+  batch_size: {batch_size}
   log_interval: 20
   num_workers: 0
   seed: 42
@@ -512,7 +570,7 @@ model_paths:
   pretrained_tokenizer: "{str(tok_path).replace(chr(92), '/')}"
   pretrained_predictor: "{str(mod_path).replace(chr(92), '/')}"
   exp_name: "{exp_name}"
-  base_path: "{str(ft_out_dir).replace(chr(92), '/')}/"
+  base_path: "{str(ft_out_dir).replace(chr(92), '/')}"
   base_save_path: ""
   finetuned_tokenizer: ""
   tokenizer_save_name: "tokenizer"
@@ -536,20 +594,16 @@ device:
         bat_path = FINETUNE_DIR / f'run_{exp_name}.bat'
         bat_text = f"""@echo off
 chcp 65001 >nul
-setlocal
+setlocal DisableDelayedExpansion
 title Kronos 微調訓練 - {sym} {iv}
-cd /d "%~dp0.." || exit /b 1
+cd /d "%~dp0" || exit /b 1
 set PYTHONUTF8=1
 set HF_HUB_OFFLINE=1
-for /f "tokens=1,* delims==" %%A in (.venv\\pyvenv.cfg) do if "%%A"=="home " set "base=%%B"
-if defined base set "base=%base:~1%"
-if exist "%base%\\python.exe" (
-  set "PYTHONPATH=%CD%\\.venv\\Lib\\site-packages;%CD%"
-  "%base%\\python.exe" -s -u finetune_csv\\train_sequential.py --config "{cfg_path.name}"
-) else (
-  ".venv\\Scripts\\python.exe" -u finetune_csv\\train_sequential.py --config "{cfg_path.name}"
-)
+set "PYTHONPATH=%~dp0.."
+"..\\.venv\\Scripts\\python.exe" -s -u "%~dp0train_sequential.py" --config "%~dp0configs\\{cfg_path.name}" %*
+set "result=%errorlevel%"
 pause
+exit /b %result%
 """
         bat_path.write_text(bat_text, encoding='utf-8')
 
@@ -558,11 +612,12 @@ pause
             'symbol_id': sym,
             'interval': iv,
             'rows': len(df_out),
+            'min_rows': min_rows,
             'model_key': base_model,
             'exp_name': exp_name,
             'dataset_path': str(out_csv),
             'config_path': str(cfg_path),
             'launcher_path': str(bat_path),
             'offline_ready': _hf_snapshot_path(m_cfg['model_id']) is not None and _hf_snapshot_path(m_cfg['tokenizer_id']) is not None,
-            'warning': '目前資料量少於建議的 2,000 根，建議先讓背景自動收集器累積數天再開始微調，效果會更穩定。' if len(df_out) < 2000 else None,
+            'warning': f'目前資料少於預設視窗需要的 {recommended_min_rows:,} 根，建議持續收集行情。' if len(df_out) < recommended_min_rows else None,
         })

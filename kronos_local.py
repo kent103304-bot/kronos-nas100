@@ -8,12 +8,17 @@ from pathlib import Path
 
 os.environ['HF_HUB_OFFLINE'] = '1'
 ROOT = Path(__file__).resolve().parent
-URL = 'http://127.0.0.1:7070'
+DASHBOARD_VERSION = 6
+PORT = 7070
+URL = f'http://127.0.0.1:{PORT}'
 
 if __name__ == '__main__':
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(URL + '/api/model-status', timeout=2) as r:
-            if json.load(r).get('local_kronos'):
+            status = json.load(r)
+            if status.get('local_kronos'):
+                if status.get('dashboard') != DASHBOARD_VERSION:
+                    sys.exit('舊版 Kronos 仍在執行，請關閉舊版服務視窗後重新啟動。')
                 if '--no-browser' not in sys.argv:
                     webbrowser.open(URL + '/nas100')
                 sys.exit(0)
@@ -39,15 +44,10 @@ def _get_active_key():
     return active_key
 
 
-def _set_active_key(key):
-    global active_key
-    active_key = key
-
-
 vest_nas100.install(app)
 run_history.install(app)
 forecast.install(app, ui, _get_active_key)
-analytics.install(app, ui, _get_active_key, _set_active_key)
+analytics.install(app, ui, _get_active_key)
 
 UI = ROOT / 'kronos_ui'
 
@@ -95,7 +95,7 @@ LOCKED_PATHS = (
 
 @app.before_request
 def check_local():
-    if request.host not in ('127.0.0.1:7070', 'localhost:7070'):
+    if request.host not in (f'127.0.0.1:{PORT}', f'localhost:{PORT}'):
         abort(403)
     if request.headers.get('Origin', request.host_url.rstrip('/')) != request.host_url.rstrip('/'):
         abort(403)
@@ -113,7 +113,7 @@ def check_local():
     if request.path in LOCKED_PATHS:
         model_lock.acquire()
         g.owns_model_lock = True
-        if request.path == '/api/forecast' and request.method == 'POST':
+        if request.path in ('/api/forecast', '/api/strategy-backtest') and request.method == 'POST':
             if body.get('expected_model') and (
                 body['expected_model'] != active_key
                 or ui.predictor is None
@@ -185,7 +185,7 @@ def local_response(response):
             model_key=active_key,
             language='zh-TW',
             gpu=torch.cuda.is_available(),
-            dashboard=5,
+            dashboard=DASHBOARD_VERSION,
             models=models_meta,
             symbols=[{'id': k, **vest_nas100.SYMBOLS[k]} for k in vest_nas100.SYMBOL_ORDER],
         )
@@ -229,7 +229,7 @@ def local_response(response):
 
 if __name__ == '__main__':
     from werkzeug.serving import make_server
-    server = make_server('127.0.0.1', 7070, app, threaded=True)
+    server = make_server('127.0.0.1', PORT, app, threaded=True)
     with app.test_client() as c:
         r = c.post('/api/load-model', base_url=URL, json={'model_key': 'kronos-small', 'device': default_device})
         if not r.json.get('success'):
