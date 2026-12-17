@@ -34,6 +34,23 @@ nav a.on,.tabs button.on{color:var(--cyan)}nav a.on:after,.tabs>button.on:after{
 .histtabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px}
 .histtabs button{padding:8px 10px;border-radius:8px;border:1px solid #2a3748;background:#0e1520;color:#aebdd1;font-size:13px;font-weight:600}
 .histtabs button.on{border-color:#357c70;background:#15312e;color:var(--cyan)}
+.labtabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.labtabs button{padding:8px 16px;border-radius:9px;border:1px solid #293647;background:#101620;color:var(--muted);font-size:13px;font-weight:600}
+.labtabs button.on{border-color:#357c70;background:#15312e;color:var(--cyan)}
+.labform{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:12px 16px;padding:16px var(--edge)}
+.labform>label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted)}
+.labform>label input[type=number],.labform>label select{width:100%;max-width:100%;min-width:0}
+.labform .chklabel{flex-direction:row;align-items:center;gap:8px;color:#c9d6e8;font-size:13px;grid-column:span 2}
+.checkgroup{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;font-size:13px;color:#c9d6e8;padding:4px 0}
+.checkgroup>span{font-size:12px;color:var(--muted);font-weight:600;min-width:64px}
+.checkgroup label{display:inline-flex;align-items:center;gap:5px;cursor:pointer}
+.symgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0 14px}
+.symcard{display:flex;flex-direction:column;align-items:flex-start;padding:10px 11px;border-radius:9px;border:1px solid var(--rule);background:#0f1621;gap:2px}
+.symcard:hover{background:#1b2838}
+.symcard.on{border-color:#388373;background:#16312e}
+.symcard strong{font-size:14px;color:var(--white)}.symcard small{font-size:11px;color:var(--muted)}
+.linkbtn{color:var(--cyan);font-weight:600}.linkbtn:hover{text-decoration:underline}
+.ftresult{padding:0 var(--edge) 16px}.ftresult code{font-family:Consolas,monospace;font-size:12px;color:#93e8d8;word-break:break-all}
 .primary,.split{background:var(--cyan);color:#061c1a}.primary{padding:0 18px;letter-spacing:.35px}button.primary:not(:disabled):hover,#options:hover{background:#76eed6;color:#06211d}.split{overflow:hidden}.split .primary{border-radius:0;padding:0 15px}.split:has(button:disabled){background:#297a70}.split:has(button:disabled) button{opacity:.85}
 #options{min-height:39px;width:33px;border-left:1px solid #041d203d}
 .tfstrip{gap:12px;flex-wrap:wrap;margin-bottom:14px}

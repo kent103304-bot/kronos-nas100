@@ -76,9 +76,15 @@ tmp/
 .python-version
 
 # Local Kronos runtime snapshots & generated runs
-data/Vest_NAS100_*.csv
+data/Vest_*.csv
 data/*.csv.part
+data/.collector_state.json
 webui/forecasts/
+webui/benchmarks/
 webui/prediction_results/inputs/
 webui/prediction_results/prediction_2026*.json
+finetune_csv/data/Vest_*.csv
+finetune_csv/configs/config_vest_*.yaml
+finetune_csv/run_vest_*.bat
+finetune_csv/finetuned/
 

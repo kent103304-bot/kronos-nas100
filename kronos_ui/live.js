@@ -7,8 +7,8 @@ const ny = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'America/New_York', hourCycle: 'h23',
     weekday: 'short', hour: '2-digit', minute: '2-digit'
 });
-const price = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 3});
-const axis = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const priceFmt = dec => new Intl.NumberFormat('en-US', {minimumFractionDigits: dec, maximumFractionDigits: Math.max(dec, 3)});
+const axisFmt = dec => new Intl.NumberFormat('en-US', {minimumFractionDigits: dec, maximumFractionDigits: dec});
 const volume = new Intl.NumberFormat('en-US', {maximumFractionDigits: 1});
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const twIso = t => new Date(t + TW_OFFSET).toISOString();
@@ -110,7 +110,8 @@ export function makeLive(canvas, report) {
         sessions: true, volume: true
     };
     const active = new Map(), listeners = new AbortController();
-    let bars = [], step = 300_000, interval = '5m';
+    let bars = [], step = 300_000, interval = '5m', symbolId = 'NAS100', decimals = 2;
+    let price = priceFmt(2), axis = axisFmt(2);
     let n = 0, skip = 0, cursor = null, geom = null, gesture = null;
     let frame = 0, pendingTap = null;
     const listen = (event, fn) => canvas.addEventListener(event, fn, {
@@ -435,10 +436,18 @@ export function makeLive(canvas, report) {
         if (!data?.bars?.length) return;
         const nextStep = data.step_ms || 300_000;
         const nextInterval = data.interval || '5m';
-        const switched = nextInterval !== interval || nextStep !== step;
+        const nextSym = data.symbol_id || 'NAS100';
+        const nextDec = Number.isInteger(data.decimals) ? data.decimals : 2;
+        const switched = nextInterval !== interval || nextStep !== step || nextSym !== symbolId;
         const anchor = !switched && skip ? bars[bars.length - skip - 1]?.t : null;
         step = nextStep;
         interval = nextInterval;
+        symbolId = nextSym;
+        if (nextDec !== decimals) {
+            decimals = nextDec;
+            price = priceFmt(decimals);
+            axis = axisFmt(decimals);
+        }
         bars = indicators(data.bars, step);
         if (switched) {
             n = Math.min(defaultCount(), bars.length);

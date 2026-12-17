@@ -182,7 +182,7 @@ def _summarize(anchor_close, rows, samples):
     }
 
 
-def _load_actual_lookup(source_name, interval, refresh_live=False):
+def _load_actual_lookup(source_name, interval, symbol=None, refresh_live=False):
     """Build {iso_timestamp: bar_dict} from local CSV + optionally fresh live Vest bars."""
     lookup = {}
     csv_path = DATA / source_name
@@ -204,11 +204,13 @@ def _load_actual_lookup(source_name, interval, refresh_live=False):
         except Exception:
             pass
 
-    if refresh_live and interval and interval in vest_nas100.INTERVALS:
+    parsed = vest_nas100.parse_vest_filename(source_name)
+    sym = symbol or (parsed[0] if parsed else None)
+    iv = interval or (parsed[1] if parsed else None)
+    if refresh_live and sym and iv and iv in vest_nas100.INTERVALS and sym in vest_nas100.SYMBOLS:
         try:
-            live_data = vest_nas100.pull(interval, force=True)
-            step = vest_nas100.INTERVALS[interval]['step']
-            # Only match CLOSED bars so verification is apples-to-apples
+            live_data = vest_nas100.pull(iv, force=True, symbol=sym)
+            step = vest_nas100.INTERVALS[iv]['step']
             closed = [b for b in live_data['bars'] if b[0] + step <= live_data['received']]
             for t_ms, o, h, l, c, _v in closed:
                 key = datetime.fromtimestamp(t_ms / 1000, TW).strftime('%Y-%m-%dT%H:%M:%S')
@@ -219,7 +221,6 @@ def _load_actual_lookup(source_name, interval, refresh_live=False):
                     'low': float(l),
                     'close': float(c),
                 }
-            # Also persist merged closed bars so future lookups stay fast!
             if len(closed) >= 40:
                 try:
                     vest_nas100.snapshot(live_data)
@@ -235,7 +236,12 @@ def _verify_record(record, refresh_live=False):
     if not forecast_rows:
         return {'status': 'pending', 'matched': 0, 'total': 0, 'actual_data': [], 'metrics': None}
 
-    lookup = _load_actual_lookup(record.get('source', ''), record.get('interval'), refresh_live=refresh_live)
+    lookup = _load_actual_lookup(
+        record.get('source', ''),
+        record.get('interval'),
+        symbol=record.get('symbol_id'),
+        refresh_live=refresh_live,
+    )
     actual_aligned = []
     matched_pairs = []
     for i, fbar in enumerate(forecast_rows):
@@ -362,28 +368,32 @@ def install(app, ui, get_active_key):
             return jsonify(error='取樣路徑數需介於 1 至 10 之間。'), 400
 
         file_path = body.get('file_path')
+        symbol = body.get('symbol')
         interval = body.get('interval')
         fresh = body.get('fresh', True)
 
         if interval:
             try:
+                sym = vest_nas100.normalize_symbol(symbol)
                 interval = vest_nas100.normalize_interval(interval)
             except ValueError as e:
                 return jsonify(error=str(e)), 400
             if fresh:
                 try:
-                    live_data = vest_nas100.pull(interval, force=True)
+                    live_data = vest_nas100.pull(interval, force=True, symbol=sym)
                     snap = vest_nas100.snapshot(live_data)
                     file_path = snap['file_path']
                 except Exception:
                     return jsonify(error='無法取得最新 Vest 已收盤行情，請稍後再試。'), 503
             else:
-                file_path = str(DATA / vest_nas100.filename_for(interval))
+                file_path = str(DATA / vest_nas100.filename_for(interval, sym))
         else:
             valid_paths = {f['path'] for f in ui.load_data_files()}
             if file_path not in valid_paths:
                 return jsonify(error='找不到指定的行情檔案。'), 400
-            interval = vest_nas100.interval_from_filename(Path(file_path).name)
+            parsed = vest_nas100.parse_vest_filename(Path(file_path).name)
+            sym = parsed[0] if parsed else None
+            interval = parsed[1] if parsed else None
 
         df, err = ui.load_data_file(file_path)
         if err or df is None:
@@ -447,6 +457,7 @@ def install(app, ui, get_active_key):
             'id': run_id,
             'created': now_dt.isoformat(timespec='seconds'),
             'source': Path(file_path).name,
+            'symbol_id': sym,
             'interval': interval,
             'step_ms': step_ms,
             'model': active_key,
@@ -513,3 +524,111 @@ def install(app, ui, get_active_key):
         refresh_live = request.args.get('verify') in ('1', 'true')
         rec['verification'] = _verify_record(rec, refresh_live=refresh_live)
         return jsonify(rec)
+
+    @app.get('/api/forecast-scorecard')
+    def forecast_scorecard():
+        refresh_live = request.args.get('refresh') in ('1', 'true')
+        try:
+            files = sorted(FORECASTS.glob('forecast_*.json'), reverse=True)[:100]
+        except OSError:
+            files = []
+
+        refreshed_pairs = set()
+        rows = []
+        verified_rows = []
+        by_group = {}
+
+        for f in files:
+            rec = _read_forecast_file(f.name)
+            if not rec:
+                continue
+            parsed = vest_nas100.parse_vest_filename(rec.get('source', ''))
+            sym = rec.get('symbol_id') or (parsed[0] if parsed else 'LOCAL')
+            iv = rec.get('interval') or (parsed[1] if parsed else 'custom')
+            do_refresh = False
+            if refresh_live and sym in vest_nas100.SYMBOLS and iv in vest_nas100.INTERVALS:
+                if (sym, iv) not in refreshed_pairs:
+                    refreshed_pairs.add((sym, iv))
+                    do_refresh = True
+            ver = _verify_record(rec, refresh_live=do_refresh)
+            vm = ver.get('metrics')
+            item = {
+                'id': rec['id'],
+                'created': rec['created'],
+                'source': rec['source'],
+                'symbol_id': sym,
+                'interval': iv,
+                'model': rec.get('model'),
+                'lookback': rec.get('params', {}).get('lookback'),
+                'pred_len': rec.get('params', {}).get('pred_len'),
+                'sample_count': rec.get('params', {}).get('sample_count'),
+                'signal': rec.get('summary', {}).get('signal'),
+                'expected_pct': rec.get('summary', {}).get('change_pct'),
+                'status': ver['status'],
+                'matched': ver['matched'],
+                'total': ver['total'],
+                'mae': vm['mae'] if vm else None,
+                'mape': vm['mape'] if vm else None,
+                'in_band_pct': vm['in_band_pct'] if vm else None,
+                'dir_acc': vm['dir_acc'] if vm else None,
+                'trend_hit': vm['trend_hit'] if vm else None,
+                'realized_pct': vm['realized_pct'] if vm else None,
+            }
+            rows.append(item)
+            if vm:
+                verified_rows.append(item)
+                gkey = f"{rec.get('model') or 'kronos'} · {sym} · {iv}"
+                grp = by_group.setdefault(gkey, {'group': gkey, 'model': rec.get('model'), 'symbol_id': sym, 'interval': iv, 'count': 0, 'bars': 0, 'mapes': [], 'bands': [], 'dirs': [], 'trend_hits': 0, 'trend_total': 0})
+                grp['count'] += 1
+                grp['bars'] += ver['matched']
+                if vm['mape'] is not None:
+                    grp['mapes'].append(vm['mape'])
+                grp['bands'].append(vm['in_band_pct'])
+                if vm['dir_acc'] is not None:
+                    grp['dirs'].append(vm['dir_acc'])
+                if vm['trend_hit'] is not None:
+                    grp['trend_total'] += 1
+                    if vm['trend_hit']:
+                        grp['trend_hits'] += 1
+
+        def _avg(vals):
+            return (math.fsum(vals) / len(vals)) if vals else None
+
+        total_bars = sum(r['matched'] for r in verified_rows)
+        trend_rows = [r for r in verified_rows if r['trend_hit'] is not None]
+        trend_hits = sum(1 for r in trend_rows if r['trend_hit'])
+
+        breakdown = []
+        for g in by_group.values():
+            breakdown.append({
+                'group': g['group'],
+                'model': g['model'],
+                'symbol_id': g['symbol_id'],
+                'interval': g['interval'],
+                'count': g['count'],
+                'bars': g['bars'],
+                'avg_mape': _avg(g['mapes']),
+                'avg_in_band': _avg(g['bands']),
+                'avg_dir_acc': _avg(g['dirs']),
+                'trend_hits': g['trend_hits'],
+                'trend_total': g['trend_total'],
+                'trend_win_rate': (g['trend_hits'] / g['trend_total'] * 100.0) if g['trend_total'] else None,
+            })
+        breakdown.sort(key=lambda x: (x['avg_mape'] if x['avg_mape'] is not None else 999))
+
+        return jsonify({
+            'summary': {
+                'total_forecasts': len(rows),
+                'verified_forecasts': len(verified_rows),
+                'pending_forecasts': len(rows) - len(verified_rows),
+                'total_verified_bars': total_bars,
+                'avg_mape': _avg([r['mape'] for r in verified_rows if r['mape'] is not None]),
+                'avg_in_band_pct': _avg([r['in_band_pct'] for r in verified_rows if r['in_band_pct'] is not None]),
+                'avg_dir_acc': _avg([r['dir_acc'] for r in verified_rows if r['dir_acc'] is not None]),
+                'trend_hits': trend_hits,
+                'trend_total': len(trend_rows),
+                'trend_win_rate': (trend_hits / len(trend_rows) * 100.0) if trend_rows else None,
+            },
+            'breakdown': breakdown,
+            'records': rows,
+        })

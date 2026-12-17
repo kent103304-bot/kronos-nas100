@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from flask import jsonify
+import vest_nas100
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / 'data'
@@ -151,9 +152,11 @@ def _load(name, detail=False):
                 hits += 1
         dir_acc = (hits / steps * 100.0) if steps else None
         interval = params.get('interval')
-        if not interval and source.name.startswith('Vest_NAS100_') and source.name.endswith('.csv'):
-            interval = source.name[len('Vest_NAS100_'):-len('.csv')]
-        meta = dict(id=name, source=source.name, interval=interval, created=created.isoformat(), model=model,
+        parsed = vest_nas100.parse_vest_filename(source.name)
+        symbol_id = params.get('symbol_id') or (parsed[0] if parsed else None)
+        if not interval and parsed:
+            interval = parsed[1]
+        meta = dict(id=name, source=source.name, symbol_id=symbol_id, interval=interval, created=created.isoformat(), model=model,
                     device=device, temperature=temp, top_p=top_p, sample_count=count,
                     lookback=n, pred_len=size, from_time=actual[0]['timestamp'],
                     to_time=actual[-1]['timestamp'], mae=_number(mae),

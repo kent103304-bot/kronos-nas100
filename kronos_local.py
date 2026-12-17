@@ -27,12 +27,27 @@ import torch
 import vest_nas100
 import run_history
 import forecast
+import analytics
 
 model_lock = Lock()
 app = ui.app
+active_key = None
+default_device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
+
+def _get_active_key():
+    return active_key
+
+
+def _set_active_key(key):
+    global active_key
+    active_key = key
+
+
 vest_nas100.install(app)
 run_history.install(app)
-forecast.install(app, ui, lambda: active_key)
+forecast.install(app, ui, _get_active_key)
+analytics.install(app, ui, _get_active_key, _set_active_key)
 
 UI = ROOT / 'kronos_ui'
 
@@ -46,7 +61,7 @@ app.view_functions['index'] = dashboard
 
 @app.get('/desk/<name>')
 def desk_asset(name):
-    if name not in ('app.js', 'chart.js', 'live.js', 'style.css'):
+    if name not in ('app.js', 'chart.js', 'live.js', 'lab.js', 'style.css'):
         abort(404)
     return send_from_directory(UI, name, max_age=0)
 
@@ -66,8 +81,16 @@ def _median_step_ms(timestamps):
     return int(round(diffs.median().total_seconds() * 1000))
 
 
-active_key = None
-default_device = 'cuda' if torch.cuda.is_available() else 'cpu'
+LOCKED_PATHS = (
+    '/api/load-model',
+    '/api/predict',
+    '/api/forecast',
+    '/api/strategy-backtest',
+    '/api/benchmark',
+    '/api/model-status',
+    '/api/vest-snapshot',
+    '/api/load-data',
+)
 
 
 @app.before_request
@@ -87,7 +110,7 @@ def check_local():
         if request.path == '/api/load-model' and body.get('device', 'cpu') not in ('cuda', 'cpu'):
             abort(400)
 
-    if request.path in ('/api/load-model', '/api/predict', '/api/forecast', '/api/model-status', '/api/vest-snapshot', '/api/load-data'):
+    if request.path in LOCKED_PATHS:
         model_lock.acquire()
         g.owns_model_lock = True
         if request.path == '/api/forecast' and request.method == 'POST':
@@ -133,9 +156,10 @@ def save_aligned(**kwargs):
         p['timestamp'] = a['timestamp']
     kwargs['prediction_params']['model'] = active_key
     kwargs['prediction_params']['device'] = str(next(ui.predictor.model.parameters()).device)
-    iv = vest_nas100.interval_from_filename(Path(kwargs['file_path']).name)
-    if iv:
-        kwargs['prediction_params']['interval'] = iv
+    parsed = vest_nas100.parse_vest_filename(Path(kwargs['file_path']).name)
+    if parsed:
+        kwargs['prediction_params']['symbol_id'] = parsed[0]
+        kwargs['prediction_params']['interval'] = parsed[1]
     g.saved_path = save(**kwargs)
     return g.saved_path
 
@@ -161,8 +185,9 @@ def local_response(response):
             model_key=active_key,
             language='zh-TW',
             gpu=torch.cuda.is_available(),
-            dashboard=4,
+            dashboard=5,
             models=models_meta,
+            symbols=[{'id': k, **vest_nas100.SYMBOLS[k]} for k in vest_nas100.SYMBOL_ORDER],
         )
         if d.get('loaded') and active_key in ui.AVAILABLE_MODELS:
             d['current_model']['name'] = ui.AVAILABLE_MODELS[active_key]['name']
@@ -177,9 +202,10 @@ def local_response(response):
             return jsonify(error='時間欄位需由舊到新排列，且不能重複。'), 400
         d['data_info']['times'] = [t.isoformat() for t in df.timestamps]
         d['data_info']['step_ms'] = _median_step_ms(df.timestamps)
-        iv = vest_nas100.interval_from_filename(Path(file_path).name)
-        if iv:
-            d['data_info']['interval'] = iv
+        parsed = vest_nas100.parse_vest_filename(Path(file_path).name)
+        if parsed:
+            d['data_info']['symbol_id'] = parsed[0]
+            d['data_info']['interval'] = parsed[1]
         response.set_data(app.json.dumps(d))
     elif request.path == '/api/predict':
         d = response.get_json()

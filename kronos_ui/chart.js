@@ -28,7 +28,8 @@ export function compare(canvas, tip, report) {
             a, p: pred[i - k], t: a.timestamp, ms: parseTs(a.timestamp)
         }))
         stepMs = detectStep(data)
-        precision = String(run.meta.source || '').startsWith('Vest_NAS100_') ? 2 : 4
+        const srcName = String(run.meta.source || '')
+        precision = srcName.includes('EURUSD') ? 5 : srcName.includes('SOL') ? 3 : srcName.startsWith('Vest_') ? 2 : 4
         n = data.length - k
         end = data.length
         all = false
@@ -361,7 +362,8 @@ export function forecastPlot(canvas, tip, report) {
         data = hist.map(h => ({hist: h, pred: null, actual: null, t: h.timestamp, ms: parseTs(h.timestamp)}))
             .concat(fcast.map((p, i) => ({hist: null, pred: p, actual: actuals[i] || null, t: p.timestamp, ms: parseTs(p.timestamp)})))
         stepMs = rec.step_ms || detectStep(data)
-        precision = String(rec.source || '').startsWith('Vest_NAS100_') ? 2 : 4
+        const fSrc = String(rec.source || '')
+        precision = fSrc.includes('EURUSD') ? 5 : fSrc.includes('SOL') ? 3 : fSrc.startsWith('Vest_') ? 2 : 4
         fullHist = false
         showBand = true
         showActual = true
