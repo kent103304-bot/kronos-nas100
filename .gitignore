@@ -74,3 +74,11 @@ venv.bak/
 temp/
 tmp/
 .python-version
+
+# Local Kronos runtime snapshots & generated runs
+data/Vest_NAS100_*.csv
+data/*.csv.part
+webui/forecasts/
+webui/prediction_results/inputs/
+webui/prediction_results/prediction_2026*.json
+
