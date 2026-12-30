@@ -1,5 +1,6 @@
 import {compare} from './chart.js'
 import {makeLive} from './live.js'
+import {createDrawingManager} from './draw.js'
 import {createLab} from './lab.js'
 import {createAlerts} from './alerts.js'
 import {createStrategy} from './strategy.js'
@@ -457,10 +458,21 @@ on('expand', () => toggleExpand('plot', 'expand'))
 on('liveExpand', () => toggleExpand('livePanel', 'liveExpand'))
 
 document.addEventListener('keydown', e => {
-    if (e.key === 'Escape' && !modal.open) { expandOff(); return }
-    if (modal.open || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.key === 'Escape' && !modal.open) {
+        if (view === 'live' && drawMgr.cancelActive()) { feedPlot.resize(); return }
+        expandOff(); return
+    }
     const tag = document.activeElement?.tagName
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+    if (modal.open || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && view === 'live') {
+        if (drawMgr.undo()) { e.preventDefault(); feedPlot.resize() }
+        return
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return
+    if ((e.key === 'Delete' || e.key === 'Backspace') && view === 'live') {
+        if (drawMgr.deleteSelected()) { e.preventDefault(); feedPlot.resize() }
+        return
+    }
     if (e.key >= '1' && e.key <= '7' && (view === 'live' || view === 'lab' || view === 'strategy' || isVestSource(source))) {
         const iv = INTERVALS[Number(e.key) - 1]
         if (iv) { e.preventDefault(); switchInterval(iv.id) }
@@ -962,7 +974,66 @@ async function run(fresh = true) {
 on('run', () => run(!choice))
 on('emptyRun', () => run(!choice))
 
-// ==================== Live Chart ====================
+// ==================== Live Chart & Drawing Toolbar ====================
+const DRAW_TOOLS = [
+    ['cursor',  '游標',     '選取、拖曳調整繪圖或平移圖表'],
+    ['trend',   '趨勢線',   '兩點畫趨勢線（含漲跌幅度顯示）'],
+    ['ray',     '射線',     '兩點向右無限延伸射線'],
+    ['hline',   '水平線',   '單擊畫支撐／壓力水平價位線'],
+    ['rect',    '矩形區間', '兩點標記支撐壓力帶或盤整區'],
+    ['fib',     '費波回撤', '兩點畫黃金分割回撤（0%–100%）'],
+    ['measure', '測量尺',   '量測兩點間價差、漲跌幅與 K 線根數'],
+    ['text',    '文字',     '在指定價位加上文字筆記標籤'],
+]
+const DRAW_COLORS = ['#38bdf8', '#4ddfc1', '#f3bc5c', '#ff8997', '#c084fc']
+
+const drawMgr = createDrawingManager({
+    onChange: () => { renderDrawBar(); if (typeof feedPlot !== 'undefined') feedPlot.resize() },
+    requestText: done => {
+        open('新增圖表文字標註',
+            '<div class="formrow"><label for="drawTxtInp">標註文字<small>會固定顯示在你剛點擊的 K 線與價位</small></label><input type="text" id="drawTxtInp" maxlength="48" placeholder="例如：前高壓力 / 突破點" style="width:100%;max-width:260px"></div>' +
+            '<div class="buttons"><button type="button" id="drawTxtCancel" class="border">取消</button><button type="button" id="drawTxtOk" class="primary">加入標註</button></div>'
+        )
+        const inp = $('drawTxtInp')
+        inp.focus()
+        const submit = () => { const v = inp.value.trim(); modal.close(); if (v) done(v) }
+        on('drawTxtCancel', () => modal.close())
+        on('drawTxtOk', submit)
+        inp.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); submit() } }
+    }
+})
+
+function renderDrawBar() {
+    const bar = $('drawBar')
+    if (!bar) return
+    const st = drawMgr.getState()
+    bar.innerHTML =
+        '<div class="drawtools">' +
+        DRAW_TOOLS.map(([id, lbl, tip]) =>
+            '<button type="button" class="' + (st.tool === id ? 'on' : '') + '" data-dtool="' + id + '" title="' + tip + '">' + lbl + '</button>'
+        ).join('') +
+        '</div>' +
+        '<div class="drawmeta">' +
+        '<div class="drawcolors" role="group" aria-label="繪圖顏色">' +
+        DRAW_COLORS.map(c =>
+            '<button type="button" class="cdot ' + (st.color === c ? 'on' : '') + '" data-dcol="' + c + '" style="--c:' + c + '" title="切換顏色"></button>'
+        ).join('') +
+        '</div>' +
+        '<button type="button" id="dMag" class="drawbtn ' + (st.magnet ? 'on' : '') + '" title="磁吸模式：自動貼合 K 線開高低收">磁吸</button>' +
+        '<button type="button" id="dVis" class="drawbtn ' + (st.visible ? '' : 'off') + '" title="隱藏或顯示全部繪圖">' + (st.visible ? '顯示' : '已隱藏') + '</button>' +
+        '<button type="button" id="dUndo" class="drawbtn" ' + (st.canUndo ? '' : 'disabled') + ' title="復原上一步（Ctrl+Z）">復原</button>' +
+        (st.selectedId ? '<button type="button" id="dDel" class="drawbtn danger" title="刪除選取繪圖（Delete）">刪除</button>' : '') +
+        '<button type="button" id="dClear" class="drawbtn" ' + (st.count ? '' : 'disabled') + ' title="清空目前標的的所有繪圖">清空' + (st.count ? ' (' + st.count + ')' : '') + '</button>' +
+        '</div>'
+    bar.querySelectorAll('[data-dtool]').forEach(b => { b.onclick = () => drawMgr.setTool(b.dataset.dtool) })
+    bar.querySelectorAll('[data-dcol]').forEach(b => { b.onclick = () => drawMgr.setColor(b.dataset.dcol) })
+    $('dMag').onclick = () => drawMgr.toggleMagnet()
+    $('dVis').onclick = () => drawMgr.toggleVisible()
+    $('dUndo').onclick = () => drawMgr.undo()
+    if ($('dDel')) $('dDel').onclick = () => drawMgr.deleteSelected()
+    $('dClear').onclick = () => drawMgr.clearAll()
+}
+
 const feedPlot = makeLive($('liveCanvas'), ({bar: b, n, skip}) => {
     if (!feed || !b) return
     const step = feed.step_ms || 300_000, daily = step >= 86_400_000, diff = b.cl - b.o
@@ -978,7 +1049,7 @@ const feedPlot = makeLive($('liveCanvas'), ({bar: b, n, skip}) => {
     const bollEl = $('boll')
     if (bollEl) text('boll', bollEl.parentElement.classList.contains('on') && b.bbUp != null ? fmt(b.bbUp, dec) + ' / ' + fmt(b.bbDn, dec) : '')
     q('#liveSpans button').forEach(btn => btn.classList.toggle('on', !skip && Math.min(feed.bars.length, +btn.dataset.n) === n))
-})
+}, {drawManager: drawMgr})
 on('latest', () => { $('liveCustomSpan').classList.remove('on'); feedPlot.reset() })
 q('[data-line]').forEach(b => {
     b.onclick = () => { const active = b.classList.toggle('on'); b.setAttribute('aria-pressed', active); feedPlot.toggle(b.dataset.line, active) }
@@ -1072,12 +1143,12 @@ on('refresh', () => refreshFeed(true))
 document.addEventListener('visibilitychange', () => { if (!document.hidden && view === 'live') refreshFeed() })
 
 async function boot() {
-    renderTfBar(); renderLiveSpans(); scheduleLivePolling(); refreshTitle()
+    renderTfBar(); renderLiveSpans(); scheduleLivePolling(); drawMgr.loadSymbol(symbolId); renderDrawBar(); refreshTitle()
     if (view === 'live') { refreshFeed(); paperDesk.sync() }
     try {
         const [status, rec] = await Promise.all([api('model-status'), api('run-history')])
         modelStatus = status
-        if (status.dashboard !== 12) {
+        if (status.dashboard !== 13) {
             note('畫面和服務版本不同，請關閉舊版 Kronos 服務視窗，再執行 start_kronos.bat。', true)
             return
         }

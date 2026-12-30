@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ['HF_HUB_OFFLINE'] = '1'
 ROOT = Path(__file__).resolve().parent
-DASHBOARD_VERSION = 12
+DASHBOARD_VERSION = 13
 PORT = 7070
 URL = f'http://127.0.0.1:{PORT}'
 
@@ -74,7 +74,7 @@ def paper_page():
 
 @app.get('/desk/<name>')
 def desk_asset(name):
-    if name not in ('app.js', 'chart.js', 'live.js', 'lab.js', 'alerts.js', 'strategy.js', 'paper.js', 'style.css'):
+    if name not in ('app.js', 'chart.js', 'live.js', 'draw.js', 'lab.js', 'alerts.js', 'strategy.js', 'paper.js', 'style.css'):
         abort(404)
     return send_from_directory(UI, name, max_age=0)
 

@@ -790,6 +790,7 @@ export function createPaperDesk({
     }
 
     async function sync() {
+        if (!state) renderAll()
         try {
             state = await api('paper/state')
             renderAll()

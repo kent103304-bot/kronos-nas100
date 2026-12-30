@@ -103,7 +103,8 @@ function tickSize(span, target) {
     return ([1, 2, 2.5, 4, 5, 10].find(k => k * base >= size) || 10) * base;
 }
 
-export function makeLive(canvas, report) {
+export function makeLive(canvas, report, opts = {}) {
+    const drawMgr = opts.drawManager || null;
     const ctx = canvas.getContext('2d');
     const layers = {
         wap: true, ma: false, ema20: false, ema50: false, boll: false,
@@ -114,7 +115,7 @@ export function makeLive(canvas, report) {
     let price = priceFmt(2), axis = axisFmt(2);
     let n = 0, skip = 0, cursor = null, geom = null, gesture = null;
     let frame = 0, pendingTap = null;
-    let tradeLines = [], pricePickCb = null, pickMode = false;
+    let tradeLines = [], pricePickCb = null, pickMode = false, drawConsumed = false;
     const listen = (event, fn) => canvas.addEventListener(event, fn, {
         signal: listeners.signal, passive: false
     });
@@ -180,10 +181,46 @@ export function makeLive(canvas, report) {
         const y = p => top + (bottom - top) * (hi - p) / (hi - lo);
         const getPrice = py => hi - (hi - lo) * (py - top) / (bottom - top);
         const vscale = (heightV - 4) / (maxV || 1);
+        const sliceStart = bars.length - skip - n;
+        const timeToX = tMs => {
+            if (!bars.length) return left;
+            if (tMs <= bars[0].t) {
+                const idx = (tMs - bars[0].t) / step;
+                return left + (idx - sliceStart + .5) * unit;
+            }
+            const lastIdx = bars.length - 1;
+            if (tMs >= bars[lastIdx].t) {
+                const idx = lastIdx + (tMs - bars[lastIdx].t) / step;
+                return left + (idx - sliceStart + .5) * unit;
+            }
+            let a = 0, b = lastIdx;
+            while (a + 1 < b) {
+                const mid = (a + b) >> 1;
+                if (bars[mid].t <= tMs) a = mid; else b = mid;
+            }
+            const spanT = bars[b].t - bars[a].t || step;
+            const frac = (tMs - bars[a].t) / spanT;
+            return left + (a + frac - sliceStart + .5) * unit;
+        };
+        const xToTime = px => {
+            if (!bars.length) return Date.now();
+            const rawIdx = sliceStart + (px - left) / unit - .5;
+            if (rawIdx <= 0) return bars[0].t + rawIdx * step;
+            const lastIdx = bars.length - 1;
+            if (rawIdx >= lastIdx) return bars[lastIdx].t + (rawIdx - lastIdx) * step;
+            const loI = Math.floor(rawIdx), hiI = Math.min(lastIdx, loI + 1);
+            const frac = rawIdx - loI;
+            return bars[loI].t + frac * (bars[hiI].t - bars[loI].t);
+        };
+        const drawMap = {
+            left, right, top, bottom, unit, step, w, slice,
+            barX: x, priceToY: y, yToPrice: getPrice, timeToX, xToTime,
+        };
         geom.top = top;
         geom.bottom = bottom;
         geom.hi = hi;
         geom.lo = lo;
+        geom.map = drawMap;
         const snap = z => Math.round(z) + .5;
         const rect = (a, b, c, d, color) => { ctx.fillStyle = color; ctx.fillRect(a, b, c, d); };
         const line = (a, b, c, d, color) => {
@@ -403,6 +440,13 @@ export function makeLive(canvas, report) {
             tagAt(tag.cy, tag.label, tag.color);
         }
 
+        // Render user chart drawings (trendlines, hlines, fibs, boxes, labels, ruler)
+        if (drawMgr) {
+            drawMgr.render(ctx, drawMap, axis);
+            ctx.font = (small ? '11px' : '12px') + ' "Segoe UI", "Microsoft JhengHei UI", sans-serif';
+            ctx.lineWidth = 1;
+        }
+
         const bar = slice[index];
         if (tracking) {
             const xx = x(index);
@@ -508,6 +552,7 @@ export function makeLive(canvas, report) {
         } else if (anchor != null) {
             skip = bars.filter(b => b.t > anchor).length;
         }
+        drawMgr?.loadSymbol(symbolId);
         draw();
     }
 
@@ -535,6 +580,12 @@ export function makeLive(canvas, report) {
     listen('pointerdown', e => {
         if (!geom || e.button !== 0 || active.size > 1) return;
         const p = position(e);
+        if (drawMgr && !pickMode && !e.shiftKey && geom.map && drawMgr.onPointerDown(p.x, p.y, geom.map)) {
+            drawConsumed = true;
+            canvas.setPointerCapture(e.pointerId);
+            schedule();
+            return;
+        }
         active.set(e.pointerId, p);
         canvas.setPointerCapture(e.pointerId);
         gestureStart();
@@ -542,9 +593,16 @@ export function makeLive(canvas, report) {
     listen('pointermove', e => {
         if (!geom) return;
         const p = position(e);
+        if (drawConsumed && drawMgr && geom.map) {
+            cursor = p;
+            drawMgr.onPointerMove(p.x, p.y, geom.map);
+            schedule();
+            return;
+        }
         if (!active.has(e.pointerId)) {
             if (!gesture && e.pointerType !== 'touch') {
                 cursor = p;
+                if (drawMgr && geom.map) drawMgr.onPointerMove(p.x, p.y, geom.map);
                 schedule();
             }
             return;
@@ -560,6 +618,12 @@ export function makeLive(canvas, report) {
         }
     });
     function finish(e) {
+        if (drawConsumed) {
+            drawConsumed = false;
+            drawMgr?.onPointerUp();
+            schedule();
+            return;
+        }
         if (!active.delete(e.pointerId)) return;
         if (active.size && geom) {
             gestureStart();
@@ -606,10 +670,23 @@ export function makeLive(canvas, report) {
         const delta = Math.max(1, Math.round(n * scale));
         zoom(n + direction * delta, cursor.x, skip + n * (1 - fraction(cursor.x)));
     });
-    listen('dblclick', () => reset());
+    listen('dblclick', () => { if (!drawMgr?.isBusy()) reset(); });
     listen('keydown', e => {
-        if (!geom || e.altKey || e.ctrlKey || e.metaKey || gesture) return;
-        if (e.key === 'Escape' || e.key === 'End') {
+        if (!geom || e.altKey || gesture) return;
+        if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
+            if (drawMgr?.undo()) { e.preventDefault(); schedule(); }
+            return;
+        }
+        if (e.ctrlKey || e.metaKey) return;
+        if ((e.key === 'Delete' || e.key === 'Backspace') && drawMgr?.deleteSelected()) {
+            e.preventDefault();
+            schedule();
+            return;
+        }
+        if (e.key === 'Escape') {
+            if (drawMgr?.cancelActive()) { e.preventDefault(); schedule(); return; }
+            reset(n);
+        } else if (e.key === 'End') {
             reset(n);
         } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
             const at = cursor ? clamp(Math.floor((cursor.x - geom.left) / geom.unit), 0, n - 1) : n - 1;
