@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul
 setlocal
-title Kronos 行情、預測與回測
+title Kronos
 cd /d "%~dp0" || exit /b 1
 set PYTHONUTF8=1
-echo 正在啟動 Kronos，請稍候…
+echo Starting Kronos, please wait...
 for /f "tokens=1,* delims==" %%A in (.venv\pyvenv.cfg) do if "%%A"=="home " set "base=%%B"
 if defined base set "base=%base:~1%"
 if exist "%base%\python.exe" (

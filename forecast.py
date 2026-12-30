@@ -3,6 +3,7 @@ from datetime import datetime, timezone, timedelta
 import json
 import math
 import re
+import statistics
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,9 @@ FORECASTS = ROOT / 'webui' / 'forecasts'
 TW = timezone(timedelta(hours=8))
 FORECAST_ID = re.compile(r'forecast_[0-9]{8}_[0-9]{6}(?:_[0-9]{1,6})?\.json')
 OHLC = ('open', 'high', 'low', 'close')
+DEFAULT_LOOKBACK = 100  # longer inputs gave clearly larger errors on NAS100 1m and 5m bars
+MIN_TRACK_WINDOWS = 20  # non-overlapping finished forecasts needed before past accuracy says anything
+MIN_TRACK_COVERAGE = 0.9  # share of forecast bars that must have closed
 
 
 def _finite(x):
@@ -182,25 +186,35 @@ def _summarize(anchor_close, rows, samples):
     }
 
 
+_csv_cache = {}
+
+
+def _csv_lookup(csv_path):
+    """Return {iso_timestamp: bar_dict} for a CSV, re-parsed only when the file changes."""
+    st = csv_path.stat()
+    stamp = (st.st_mtime_ns, st.st_size)
+    cached = _csv_cache.get(csv_path)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    df = pd.read_csv(csv_path)
+    tcol = next((c for c in ('timestamps', 'timestamp', 'date') if c in df.columns), None)
+    lookup = {}
+    if tcol:
+        prices = (df[c].astype(float).tolist() for c in OHLC)
+        for ts, o, h, l, c in zip(pd.to_datetime(df[tcol]), *prices):
+            key = ts.isoformat()
+            lookup[key] = {'timestamp': key, 'open': o, 'high': h, 'low': l, 'close': c}
+    _csv_cache[csv_path] = (stamp, lookup)
+    return lookup
+
+
 def _load_actual_lookup(source_name, interval, symbol=None, refresh_live=False):
     """Build {iso_timestamp: bar_dict} from local CSV + optionally fresh live Vest bars."""
     lookup = {}
     csv_path = DATA / source_name
     if csv_path.is_file():
         try:
-            df = pd.read_csv(csv_path)
-            tcol = next((c for c in ('timestamps', 'timestamp', 'date') if c in df.columns), None)
-            if tcol:
-                ts_series = pd.to_datetime(df[tcol])
-                for idx, row in df.iterrows():
-                    key = ts_series.iloc[idx].isoformat()
-                    lookup[key] = {
-                        'timestamp': key,
-                        'open': float(row['open']),
-                        'high': float(row['high']),
-                        'low': float(row['low']),
-                        'close': float(row['close']),
-                    }
+            lookup = dict(_csv_lookup(csv_path))
         except Exception:
             pass
 
@@ -298,9 +312,18 @@ def _verify_record(record, refresh_live=False):
         realized_pct = act_move / anchor_close * 100.0
         predicted_so_far_pct = pred_move / anchor_close * 100.0
 
+    # Baseline to beat: the price simply stays at the anchor close.
+    naive_mae = naive_mape = None
+    if anchor_close:
+        naive_mae = math.fsum(abs(anchor_close - a['close']) for _, _, a in matched_pairs) / matched
+        naive_pcts = [abs(anchor_close - a['close']) / abs(a['close']) * 100.0 for _, _, a in matched_pairs if a['close']]
+        naive_mape = (math.fsum(naive_pcts) / len(naive_pcts)) if naive_pcts else None
+
     metrics = {
         'mae': math.fsum(errs) / matched,
         'mape': (math.fsum(pcts) / len(pcts)) if pcts else None,
+        'naive_mae': naive_mae,
+        'naive_mape': naive_mape,
         'max_err': max(errs),
         'bias': math.fsum(signed) / matched,
         'in_band_pct': in_band / matched * 100.0,
@@ -335,6 +358,88 @@ def _read_forecast_file(name):
         return None
 
 
+def _verified_records(limit=100):
+    """Return the newest saved forecasts as (record, verification) pairs, newest first."""
+    try:
+        files = sorted(FORECASTS.glob('forecast_*.json'), reverse=True)
+    except OSError:
+        files = []
+    pairs = []
+    for f in files:
+        rec = _read_forecast_file(f.name)
+        if rec:
+            pairs.append((rec, _verify_record(rec)))
+            if len(pairs) == limit:
+                break
+    return pairs
+
+
+def _track_key(rec):
+    """Runs share a record only with the same input length, which changes the error a lot."""
+    parsed = vest_nas100.parse_vest_filename(rec.get('source', ''))
+    sym = rec.get('symbol_id') or (parsed[0] if parsed else rec.get('source'))
+    return (rec.get('model'), sym, rec.get('interval') or (parsed[1] if parsed else None),
+            rec.get('params', {}).get('lookback'))
+
+
+def clearly_positive(values):
+    """True when the average is above zero by more than chance explains (one-sided, about 1%)."""
+    n = len(values)
+    return n > 1 and math.fsum(values) / n > 2.33 * statistics.stdev(values) / math.sqrt(n)
+
+
+def _beats_luck(gains, hits, majority):
+    """True when both the error reduction and the direction hits are unlikely to be chance.
+
+    Direction is compared with always calling the more common direction (`majority` of the
+    windows), so a model that only ever says "up" gets no credit for a rising market.
+    """
+    n = len(gains)
+    p = majority / n
+    luck = math.fsum(math.comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(hits, n + 1))
+    return clearly_positive(gains) and luck < 0.01
+
+
+def _track_record(key, pairs):
+    """Compare past forecasts of one model/symbol/interval with a no-change forecast.
+
+    Only (nearly) finished forecasts count. Forecasts that overlap describe the same market
+    move, so the earliest one is kept and later overlapping ones are ignored.
+    """
+    done = []
+    end = ''
+    for rec, ver in sorted(pairs, key=lambda p: (p[0]['anchor']['timestamp'], p[0]['created'])):
+        vm = ver['metrics']
+        if _track_key(rec) != key or not vm or ver['matched'] < ver['total'] * MIN_TRACK_COVERAGE:
+            continue
+        if vm['mape'] is None or vm['naive_mape'] is None or rec['anchor']['timestamp'] < end:
+            continue
+        end = rec['forecast_data'][-1]['timestamp']
+        done.append(vm)
+    n = len(done)
+    hits = sum(1 for vm in done if vm['trend_hit'])
+    ups = sum(1 for vm in done if vm['realized_pct'] >= 0)
+    mape = math.fsum(vm['mape'] for vm in done) / n if n else None
+    naive = math.fsum(vm['naive_mape'] for vm in done) / n if n else None
+    if n < MIN_TRACK_WINDOWS:
+        verdict = 'insufficient'
+    elif _beats_luck([vm['naive_mape'] - vm['mape'] for vm in done], hits, max(ups, n - ups)):
+        verdict = 'better'
+    else:
+        verdict = 'worse'
+    return {
+        'model': key[0],
+        'count': n,
+        'min_count': MIN_TRACK_WINDOWS,
+        'mape': mape,
+        'naive_mape': naive,
+        'wins': sum(1 for vm in done if vm['mape'] < vm['naive_mape']),
+        'trend_hits': hits,
+        'verdict': verdict,
+        'signal_reliable': verdict == 'better',
+    }
+
+
 def install(app, ui, get_active_key):
     @app.get('/forecast')
     def forecast_page():
@@ -350,7 +455,7 @@ def install(app, ui, get_active_key):
         max_ctx = ui.AVAILABLE_MODELS.get(active_key, {}).get('context_length', 512)
 
         try:
-            lookback = int(body.get('lookback', 380))
+            lookback = int(body.get('lookback', DEFAULT_LOOKBACK))
             pred_len = int(body.get('pred_len', 60))
             temperature = float(body.get('temperature', 1.0))
             top_p = float(body.get('top_p', 0.9))
@@ -442,6 +547,7 @@ def install(app, ui, get_active_key):
         anchor = history_rows[-1]
         summary = _summarize(anchor['close'], forecast_rows, samples)
 
+        save_run = body.get('save', True)  # the alert monitor keeps its own compact record
         FORECASTS.mkdir(parents=True, exist_ok=True)
         now_dt = datetime.now()
         run_id = f"forecast_{now_dt.strftime('%Y%m%d_%H%M%S')}.json"
@@ -454,7 +560,7 @@ def install(app, ui, get_active_key):
 
         device_str = str(next(ui.predictor.model.parameters()).device)
         record = {
-            'id': run_id,
+            'id': run_id if save_run else None,
             'created': now_dt.isoformat(timespec='seconds'),
             'source': Path(file_path).name,
             'symbol_id': sym,
@@ -476,22 +582,19 @@ def install(app, ui, get_active_key):
             'history_data': history_rows,
             'forecast_data': forecast_rows,
         }
+        if not save_run:
+            return jsonify(record)
         save_path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding='utf-8')
         record['verification'] = _verify_record(record, refresh_live=False)
+        record['track_record'] = _track_record(_track_key(record), _verified_records())
         return jsonify(record)
 
     @app.get('/api/forecasts')
     def list_forecasts():
         items = []
-        try:
-            files = sorted(FORECASTS.glob('forecast_*.json'), reverse=True)
-        except OSError:
-            files = []
-        for f in files:
-            rec = _read_forecast_file(f.name)
-            if not rec:
-                continue
-            ver = _verify_record(rec, refresh_live=False)
+        pairs = _verified_records()
+        tracks = {key: _track_record(key, pairs) for key in {_track_key(rec) for rec, _ in pairs}}
+        for rec, ver in pairs[:50]:
             items.append({
                 'id': rec['id'],
                 'created': rec['created'],
@@ -510,9 +613,8 @@ def install(app, ui, get_active_key):
                 'verified_status': ver['status'],
                 'verified_mae': ver['metrics']['mae'] if ver['metrics'] else None,
                 'verified_in_band': ver['metrics']['in_band_pct'] if ver['metrics'] else None,
+                'signal_reliable': tracks[_track_key(rec)]['signal_reliable'],
             })
-            if len(items) == 50:
-                break
         items.sort(key=lambda r: r['created'], reverse=True)
         return jsonify(forecasts=items)
 
@@ -523,6 +625,7 @@ def install(app, ui, get_active_key):
             return jsonify(error='找不到指定的行情預測紀錄。'), 404
         refresh_live = request.args.get('verify') in ('1', 'true')
         rec['verification'] = _verify_record(rec, refresh_live=refresh_live)
+        rec['track_record'] = _track_record(_track_key(rec), _verified_records())
         return jsonify(rec)
 
     @app.get('/api/forecast-scorecard')
@@ -535,6 +638,7 @@ def install(app, ui, get_active_key):
 
         refreshed_pairs = set()
         rows = []
+        pairs = []
         verified_rows = []
         by_group = {}
 
@@ -575,6 +679,7 @@ def install(app, ui, get_active_key):
                 'realized_pct': vm['realized_pct'] if vm else None,
             }
             rows.append(item)
+            pairs.append((rec, ver))
             if vm:
                 verified_rows.append(item)
                 gkey = f"{rec.get('model') or 'kronos'} · {sym} · {iv}"
@@ -590,6 +695,10 @@ def install(app, ui, get_active_key):
                     grp['trend_total'] += 1
                     if vm['trend_hit']:
                         grp['trend_hits'] += 1
+
+        tracks = {key: _track_record(key, pairs) for key in {_track_key(rec) for rec, _ in pairs}}
+        for item, (rec, _) in zip(rows, pairs):
+            item['signal_reliable'] = tracks[_track_key(rec)]['signal_reliable']
 
         def _avg(vals):
             return (math.fsum(vals) / len(vals)) if vals else None

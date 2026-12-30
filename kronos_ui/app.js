@@ -1,6 +1,8 @@
 import {compare, forecastPlot} from './chart.js'
 import {makeLive} from './live.js'
 import {createLab} from './lab.js'
+import {createAlerts} from './alerts.js'
+import {createStrategy} from './strategy.js'
 
 const $ = id => document.getElementById(id)
 const q = sel => Array.from(document.querySelectorAll(sel))
@@ -10,8 +12,10 @@ const icons = {
     chart: 'M3 3v17h18 M6 15l4-5 4 2 6-8 M16 4h4v4',
     spark: 'M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2zM19 3v4M17 5h4M5 17v3M3.5 18.5h3',
     lab: 'M9 3h6M10 3v5.2L4.6 18.4A1.8 1.8 0 0 0 6.2 21h11.6a1.8 1.8 0 0 0 1.6-2.6L14 8.2V3M7.5 15h9',
+    shield: 'M12 3l8 3v6c0 4.5-3.2 7.8-8 9-4.8-1.2-8-4.5-8-9V6l8-3zM9 12l2 2 4-4',
     line: 'M2 17l6-7 5 4 9-10',
     down: 'm6 9 6 6 6-6', right: 'm9 6 6 6-6 6', left: 'm15 6-6 6 6 6',
+    bell: 'M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 21h4',
     clock: 'M3 4v6h6M3 10a9 9 0 1 1 2.2 8 M12 7v5l3 2',
     calendar: 'M7 3v3M17 3v3M4 9h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z',
     help: 'M21.5 12a9.5 9.5 0 1 1-19 0 9.5 9.5 0 1 1 19 0M9 9a3 3 0 1 1 5 2.4Q12 12.5 12 14m0 3v.1',
@@ -166,6 +170,7 @@ let symbolId = SYM_MAP[initSymParam] ? initSymParam : 'NAS100'
 let view = route.pathname === '/nas100' ? 'live'
     : route.pathname === '/forecast' ? 'forecast'
     : route.pathname === '/lab' ? 'lab'
+    : route.pathname === '/strategy' ? 'strategy'
     : 'backtest'
 let interval = initTf
 let source = view !== 'backtest' || route.searchParams.get('market') === 'nas100' || route.searchParams.get('sym')
@@ -177,7 +182,7 @@ let feed = null, feedOK = false, pendingFeed = null, liveTimer = null
 let settings = {
     model: 'kronos-small', device: 'cuda', temperature: 1, top_p: .9,
     sample_count: 3, lookback: 380, pred_len: 120,
-    fc_lookback: 380, fc_pred_len: 60, fc_samples: 5
+    fc_lookback: 100, fc_pred_len: 60, fc_samples: 5, fc_rev: 2
 }
 const prefs = 'kronos.settings.tw.4'
 
@@ -192,6 +197,7 @@ function buildUrl(v = view, src = source, tf = interval, sym = symbolId) {
     const qs = qp.toString()
     if (v === 'live') return '/nas100' + (qs ? '?' + qs : '')
     if (v === 'lab') return '/lab' + (qs ? '?' + qs : '')
+    if (v === 'strategy') return '/strategy' + (qs ? '?' + qs : '')
     if (v === 'forecast') {
         if (isVestSource(src)) return '/forecast' + (qs ? '?' + qs : '')
         return '/forecast?file=' + encodeURIComponent(src)
@@ -235,6 +241,16 @@ const lab = createLab({
             window.scrollTo(0, 0)
         } catch (e) { note(e.message, true) }
     },
+    onBusyChange: b => { busy = b; refreshTitle() }
+})
+
+const strategy = createStrategy({
+    root: $('strategySection'),
+    api, note, esc, fmt, dt,
+    getContext: () => ({
+        symbolId, symbolName: symSpec(symbolId).name, interval, source,
+        isVest: isVestSource(source), settings, symbols: SYMBOLS
+    }),
     onBusyChange: b => { busy = b; refreshTitle() }
 })
 
@@ -289,7 +305,7 @@ function renderBacktestSpans(predLen, stepMs) {
 }
 
 function refreshTitle() {
-    const isLive = view === 'live', isFc = view === 'forecast', isBt = view === 'backtest', isLab = view === 'lab'
+    const isLive = view === 'live', isFc = view === 'forecast', isBt = view === 'backtest', isLab = view === 'lab', isStrat = view === 'strategy'
     const isVest = isVestSource(source)
     const curSym = symSpec(symFromSource(source) || symbolId)
     const tfSpec = IV_MAP[interval] || IV_MAP['5m']
@@ -299,14 +315,16 @@ function refreshTitle() {
     show('tfBadge', isVest)
     if (isVest) text('tfBadge', interval)
     text('source', isVest ? 'Vest Markets · ' + curSym.api + ' · ' + tfSpec.label + ' K 線' : source === DEMO ? 'Kronos 範例資料' : '本機行情檔')
-    const pageTitle = isLive ? '即時行情' : isFc ? '行情預測' : isLab ? '分析實驗室' : '歷史回測'
+    const pageTitle = isLive ? '即時行情' : isFc ? '行情預測' : isLab ? '分析實驗室' : isStrat ? '策略系統' : '歷史回測'
     document.title = (isVest ? curSym.name + ' ' + interval : sourceName(source)) + ' · ' + pageTitle + ' | Kronos'
 
     $('toLive').classList.toggle('on', isLive)
+    $('toStrat').classList.toggle('on', isStrat)
     $('toFc').classList.toggle('on', isFc)
     $('toBt').classList.toggle('on', isBt)
     $('toLab').classList.toggle('on', isLab)
     $('toLive').setAttribute('aria-current', isLive ? 'page' : 'false')
+    $('toStrat').setAttribute('aria-current', isStrat ? 'page' : 'false')
     $('toFc').setAttribute('aria-current', isFc ? 'page' : 'false')
     $('toBt').setAttribute('aria-current', isBt ? 'page' : 'false')
     $('toLab').setAttribute('aria-current', isLab ? 'page' : 'false')
@@ -318,15 +336,17 @@ function refreshTitle() {
     show('fcSection', isFc && Boolean(currentFc))
     show('fcEmpty', isFc && !currentFc)
     show('labSection', isLab)
+    show('strategySection', isStrat)
 
     show('goForecastBtn', isLive)
-    show('timeRangeBtn', !isFc && !isLab)
+    show('timeRangeBtn', !isFc && !isLab && !isStrat)
+    show('settings', !isStrat)
     show('fcLenGroup', isFc)
-    $('run').parentElement.hidden = isLab
+    $('run').parentElement.hidden = isLab || isStrat
     $('tfBar').parentElement.hidden = !isVest
 
-    const hasCustom = !isFc && !isLab && Boolean(choice && choice.source === source)
-    const customLen = !isFc && !isLab && (settings.lookback !== 380 || settings.pred_len !== 120)
+    const hasCustom = !isFc && !isLab && !isStrat && Boolean(choice && choice.source === source)
+    const customLen = !isFc && !isLab && !isStrat && (settings.lookback !== 380 || settings.pred_len !== 120)
     show('customPill', hasCustom || customLen)
     show('tfStrip', isVest || isFc || hasCustom || customLen)
     if (hasCustom) {
@@ -400,6 +420,8 @@ function switchSymbol(nextSym) {
         refreshTitle(); restoreForecast(source, null, true)
     } else if (view === 'lab') {
         refreshTitle(); lab.render()
+    } else if (view === 'strategy') {
+        refreshTitle(); strategy.onContextChange()
     } else {
         refreshTitle(); restore(source)
     }
@@ -408,7 +430,7 @@ function switchSymbol(nextSym) {
 function switchInterval(nextTf) {
     if (busy || !IV_MAP[nextTf] || nextTf === interval) return
     interval = nextTf
-    if (isVestSource(source) || view === 'live' || view === 'lab') source = vestFile(interval, symbolId)
+    if (isVestSource(source) || view === 'live' || view === 'lab' || view === 'strategy') source = vestFile(interval, symbolId)
     if (choice && choice.source !== source) choice = null
     history.pushState(null, '', buildUrl(view, source, interval, symbolId))
     renderLiveSpans(); renderFcLenBar(); scheduleLivePolling(); note()
@@ -418,6 +440,8 @@ function switchInterval(nextTf) {
         currentFc = null; refreshTitle(); restoreForecast(source)
     } else if (view === 'lab') {
         refreshTitle(); lab.render()
+    } else if (view === 'strategy') {
+        refreshTitle(); strategy.onContextChange()
     } else {
         current = null; refreshTitle(); restore(source)
     }
@@ -437,6 +461,8 @@ function switchView(nextView, fromPop = false) {
         else { currentFc = null; refreshTitle(); restoreForecast(source, null, true) }
     } else if (view === 'lab') {
         lab.activate()
+    } else if (view === 'strategy') {
+        strategy.activate()
     } else {
         if (current && current.meta.source === source) plot.draw()
         else { current = null; refreshTitle(); restore(source) }
@@ -444,6 +470,7 @@ function switchView(nextView, fromPop = false) {
 }
 
 on('toLive', e => { e.preventDefault(); if (view !== 'live') switchView('live') })
+on('toStrat', e => { e.preventDefault(); if (view !== 'strategy') switchView('strategy') })
 on('toFc', e => { e.preventDefault(); if (view !== 'forecast') switchView('forecast') })
 on('toBt', e => { e.preventDefault(); if (view !== 'backtest') switchView('backtest') })
 on('toLab', e => { e.preventDefault(); if (view !== 'lab') switchView('lab') })
@@ -461,8 +488,8 @@ window.onpopstate = () => {
     const sParam = (u.searchParams.get('sym') || 'NAS100').toUpperCase()
     if (SYM_MAP[sParam]) symbolId = sParam
     interval = tf
-    const v = u.pathname === '/nas100' ? 'live' : u.pathname === '/forecast' ? 'forecast' : u.pathname === '/lab' ? 'lab' : 'backtest'
-    const f = v === 'live' || v === 'lab' || (v === 'forecast' && !u.searchParams.get('file')) || u.searchParams.get('market') === 'nas100' || u.searchParams.get('sym')
+    const v = u.pathname === '/nas100' ? 'live' : u.pathname === '/strategy' ? 'strategy' : u.pathname === '/forecast' ? 'forecast' : u.pathname === '/lab' ? 'lab' : 'backtest'
+    const f = v === 'live' || v === 'lab' || v === 'strategy' || (v === 'forecast' && !u.searchParams.get('file')) || u.searchParams.get('market') === 'nas100' || u.searchParams.get('sym')
         ? vestFile(interval, symbolId)
         : (u.searchParams.get('file') || DEMO)
     if (f !== source) { current = null; currentFc = null; source = f; choice = null }
@@ -683,7 +710,29 @@ function fcSummaryTab(v) {
 }
 on('fcOverview', () => fcSummaryTab(true)); on('fcDetails', () => fcSummaryTab(false))
 
+// The direction call is shown only when past forecasts beat "price stays the same".
+function updateFcTrackUI(rec) {
+    const s = rec.summary, t = rec.track_record || {count: 0, min_count: 20, verdict: 'insufficient'}, n = t.count
+    const sigEl = $('fcSignal')
+    if (!t.signal_reliable) { sigEl.textContent = '無可靠訊號'; sigEl.className = 'sig-flat' }
+    else if (s.signal === 'bullish') { sigEl.textContent = '偏多 ▲'; sigEl.className = 'sig-bull' }
+    else if (s.signal === 'bearish') { sigEl.textContent = '偏空 ▼'; sigEl.className = 'sig-bear' }
+    else { sigEl.textContent = '震盪盤整 ▬'; sigEl.className = 'sig-flat' }
+    text('fcPaths', t.signal_reliable ? s.bull_samples + '/' + s.total_samples + ' 條路徑收漲' : t.verdict === 'insufficient' ? '過去紀錄不足' : '過去表現未達標')
+
+    text('fcTrackErr', n ? fmt(t.mape, 2) + '%' : '—'); text('fcTrackCount', n + ' 段不重疊')
+    text('fcTrackNaive', n ? fmt(t.naive_mape, 2) + '%' : '—'); text('fcTrackWins', n ? '模型較準 ' + t.wins + '/' + n + ' 次' : '')
+    text('fcTrackDir', n ? fmt(t.trend_hits / n * 100, 0) + '%' : '—'); text('fcTrackDirSub', n ? t.trend_hits + '/' + n + ' 次' : '')
+    const noteEl = $('fcTrackNote')
+    noteEl.className = t.signal_reliable ? 'good' : ''
+    if (t.verdict === 'insufficient') noteEl.textContent = '相同模型、週期與輸入根數只有 ' + n + ' 段不重疊且已走完的預測，累積到 ' + t.min_count + ' 段才會評估並顯示多空訊號。'
+    else if (t.signal_reliable) noteEl.textContent = '過去誤差與方向命中都明顯優於簡單猜測，不太像是運氣。過去表現不代表未來結果。'
+    else if (t.mape >= t.naive_mape) noteEl.textContent = '過去誤差沒有低於「價格不變」，因此不顯示多空訊號，請勿以此預測作為交易依據。'
+    else noteEl.textContent = '過去誤差低於「價格不變」，但差距或方向命中還無法排除是運氣，因此不顯示多空訊號。'
+}
+
 function updateFcVerificationUI(rec) {
+    updateFcTrackUI(rec)
     const ver = rec.verification || {status: 'pending', matched: 0, total: rec.forecast_data.length, metrics: null}
     const d = decForSource(rec.source), unit = unitForSource(rec.source), badge = $('fcVerifyBadge')
     if (!ver.matched || !ver.metrics) {
@@ -691,7 +740,7 @@ function updateFcVerificationUI(rec) {
     } else {
         const vm = ver.metrics
         text('fcVerifyVal', 'MAE ' + fmt(vm.mae, d))
-        text('fcVerifySub', (unit ? unit + ' · ' : '') + '已驗證 ' + ver.matched + '/' + ver.total + ' 根 · 帶內 ' + fmt(vm.in_band_pct, 0) + '%')
+        text('fcVerifySub', (unit ? unit + ' · ' : '') + (vm.naive_mae != null ? '價格不變為 ' + fmt(vm.naive_mae, d) + ' · ' : '') + '已驗證 ' + ver.matched + '/' + ver.total + ' 根 · 帶內 ' + fmt(vm.in_band_pct, 0) + '%')
         show('fcVerifyBadge', true)
         badge.className = 'trendbadge' + (vm.trend_hit === false ? ' miss' : '')
         badge.textContent = (ver.status === 'complete' ? '驗證完成' : '即時驗證中 ' + ver.matched + '/' + ver.total) +
@@ -708,12 +757,6 @@ function renderForecast(rec) {
 
     const s = rec.summary, f = rec.forecast_data, d = decForSource(rec.source), unit = unitForSource(rec.source)
     text('fcRowCount', f.length)
-    const sigEl = $('fcSignal')
-    if (s.signal === 'bullish') { sigEl.textContent = '偏多 ▲'; sigEl.className = 'sig-bull' }
-    else if (s.signal === 'bearish') { sigEl.textContent = '偏空 ▼'; sigEl.className = 'sig-bear' }
-    else { sigEl.textContent = '震盪盤整 ▬'; sigEl.className = 'sig-flat' }
-    text('fcPaths', s.bull_samples + '/' + s.total_samples + ' 條路徑收漲')
-
     text('fcTarget', fmt(s.target_close, d))
     text('fcTargetPct', (s.change_pct >= 0 ? '+' : '') + fmt(s.change_pct, 2) + '%（' + (s.change >= 0 ? '+' : '') + fmt(s.change, d) + (unit ? ' ' + unit : '') + '）')
     text('fcPeak', fmt(s.peak_high, d)); text('fcPeakTime', dt(s.peak_time))
@@ -806,13 +849,13 @@ on('fcConfigInfo', () => {
 function forecastConfigDialog() {
     const ctx = maxContextFor(settings.model), maxPred = Math.min(240, ctx)
     open('未來預測參數',
-        '<div class="formrow"><label for="fcLb">輸入歷史根數（Lookback）<small>模型上限 ' + ctx + ' 根</small></label><input type="number" id="fcLb" min="20" max="' + ctx + '" value="' + Math.min(settings.fc_lookback, ctx) + '"></div>' +
+        '<div class="formrow"><label for="fcLb">輸入歷史根數（Lookback）<small>預設 100 根，模型上限 ' + ctx + ' 根。NAS100 測試中，輸入越長誤差越大。</small></label><input type="number" id="fcLb" min="20" max="' + ctx + '" value="' + Math.min(settings.fc_lookback, ctx) + '"></div>' +
         '<div class="formrow"><label for="fcPl">未來預測根數<small>建議 12 至 ' + maxPred + ' 根</small></label><input type="number" id="fcPl" min="6" max="' + maxPred + '" value="' + Math.min(settings.fc_pred_len, maxPred) + '"></div>' +
         '<div class="formrow"><label for="fcSam">平行取樣路徑數<small>決定信賴區間帶與多空共識</small></label><select id="fcSam">' + [1, 3, 5, 7, 10].map(n => '<option value="' + n + '"' + (settings.fc_samples === n ? ' selected' : '') + '>' + n + ' 條路徑</option>').join('') + '</select></div>' +
         '<div class="buttons"><button id="fcCfgOnly" class="border">僅儲存</button><button id="fcCfgRun" class="primary">套用並預測未來</button></div>'
     )
     function saveCfg(andRun) {
-        settings.fc_lookback = Math.max(20, Math.min(ctx, Math.round(Number($('fcLb').value) || 380)))
+        settings.fc_lookback = Math.max(20, Math.min(ctx, Math.round(Number($('fcLb').value) || 100)))
         settings.fc_pred_len = Math.max(6, Math.min(maxPred, Math.round(Number($('fcPl').value) || 60)))
         settings.fc_samples = Number($('fcSam').value) || 5
         try { localStorage.setItem(prefs, JSON.stringify(settings)) } catch {}
@@ -1044,7 +1087,10 @@ const word = {
     rmse: ['均方根誤差 (RMSE)', '對較大偏離更敏感的誤差指標。'],
     dirAcc: ['逐根方向勝率', '每根 K 線相較前一根收盤的漲跌方向，模型與實際一致的比例。'],
     bias: ['整體偏差 (Bias)', '預測減實際的平均值。正值代表整體偏高估，負值代表整體偏低估。'],
-    fcSignal: ['多空訊號與路徑共識', '結合多條平行路徑期末收漲比例與平均預期漲跌幅。'],
+    fcSignal: ['多空訊號與路徑共識', '結合多條平行路徑期末收漲比例與平均預期漲跌幅。至少要有 20 段不重疊的過去預測，而且誤差與方向命中都明顯優於簡單猜測，才會顯示。'],
+    fcTrack: ['模型過去平均誤差', '同一模型、標的、週期與輸入根數中，已有九成以上 K 線收盤的預測，其平均誤差率。時間重疊的預測只計最早的一次，避免同一段行情重複計算。修正推論模式前的舊紀錄也計算在內。'],
+    fcNaive: ['假設價格不變的誤差', '同一批預測若改成「價格一直停在基準收盤價」的平均誤差率。模型的誤差要比它低，預測才有參考價值。'],
+    fcTrackDir: ['過去方向命中', '預測終點相對基準收盤價的漲跌方向，與真實行情一致的比例。長期約 50% 等同隨機猜測。'],
     fcTarget: ['期末預估目標價', '多條路徑在預測終點的平均收盤價與預期漲跌幅。'],
     fcPeak: ['預測區間最高', '預測期間內平均走勢觸及的最高點與時間。'],
     fcTrough: ['預測區間最低', '預測期間內平均走勢觸及的最低點與時間。'],
@@ -1055,8 +1101,14 @@ q('[data-metric]').forEach(b => {
     b.onclick = () => { const entry = word[b.dataset.metric]; if (entry) open(entry[0], '<p>' + entry[1] + '</p>') }
 })
 
+on('openAlerts', createAlerts({
+    $, api, open, esc, fmt, dt, modal,
+    getContext: () => ({symbolId, interval, symbols: SYMBOLS, intervals: INTERVALS})
+}))
+
 on('help', () => open('Kronos 使用指南',
     '<h3>四大工作區</h3><p><b>即時行情</b>：9 個 Vest Markets 熱門永續合約（NAS100 / SPX500 / BTC / ETH / SOL / NVDA / TSLA / AAPL / EUR/USD）與 7 種 K 線週期，內建 VWAP、VWMA、EMA 20/50、BOLL 20 與收盤倒數。<br><b>行情預測</b>：以最新已收盤 K 線平行推論多條路徑，產出未來走勢與信賴區間帶，並自動存檔支援事後真實驗證。<br><b>歷史回測</b>：支援自選歷史起訖時間、自訂輸入／比對長度與逐根方向勝率分析。<br><b>分析實驗室</b>：整合實戰戰績表、模擬策略損益回測（資金曲線）、多模型基準評測、背景自動資料收集器與專屬微調設定產生器。</p>' +
+    '<h3>買點提醒</h3><p>點右上角的「提醒」設定價格或技術條件。條件出現時會跳出 Windows 通知，Kronos 服務視窗需保持開啟。</p>' +
     '<h3>快捷鍵</h3><p><code>1–7</code> 切換週期 · <code>T</code> 自選時間／預測參數 · <code>R</code> 更新行情 · <code>F</code> 放大圖表。</p>'
 ))
 
@@ -1087,7 +1139,7 @@ async function openHistoryDialog(defaultTab = view === 'forecast' ? 'forecast' :
             const listHtml = tab === 'forecast'
                 ? (forecasts.length ? '<small>最近 ' + forecasts.length + ' 筆未來行情預測，點擊載入並自動對照最新真實行情。</small>' + forecasts.map((r, i) => {
                     const p = parseVestSource(r.source), tf = r.interval || p?.tf, s = r.summary || {}
-                    const sigTxt = s.signal === 'bullish' ? '偏多 ▲' : s.signal === 'bearish' ? '偏空 ▼' : '盤整'
+                    const sigTxt = !r.signal_reliable ? '預期' : s.signal === 'bullish' ? '偏多 ▲' : s.signal === 'bearish' ? '偏空 ▼' : '盤整'
                     const pctTxt = s.change_pct != null ? (s.change_pct >= 0 ? '+' : '') + fmt(s.change_pct, 2) + '%' : ''
                     const verTxt = r.verified_matched > 0 ? ' · 已驗證 ' + r.verified_matched + '/' + r.verified_total + ' (帶內 ' + fmt(r.verified_in_band, 0) + '%)' : ' · 待驗證'
                     return option(dt(r.created) + r.created.slice(16, 19) + ' · ' + sourceName(r.source) + (tf ? ' (' + tf + ')' : '') + ' · ' + sigTxt + ' ' + pctTxt, modelName(r.model) + ' · ' + r.lookback + '→未來 ' + r.pred_len + ' 根 (' + r.sample_count + '路徑)' + verTxt, 'fcPast' + i, currentFc?.id === r.id)
@@ -1340,7 +1392,7 @@ async function boot() {
     try {
         const [status, rec, fcRec] = await Promise.all([api('model-status'), api('run-history'), api('forecasts')])
         modelStatus = status
-        if (status.dashboard !== 6) {
+        if (status.dashboard !== 10) {
             note('畫面和服務版本不同，請關閉舊版 Kronos 服務視窗，再執行 start_kronos.bat。', true)
             return
         }
@@ -1359,7 +1411,9 @@ async function boot() {
             if (stored.device === 'cpu') settings.device = 'cpu'
             if (Number.isInteger(stored.lookback) && stored.lookback >= 20 && stored.lookback <= 2048) settings.lookback = stored.lookback
             if (Number.isInteger(stored.pred_len) && stored.pred_len >= 10 && stored.pred_len <= 360) settings.pred_len = stored.pred_len
-            if (Number.isInteger(stored.fc_lookback) && stored.fc_lookback >= 20 && stored.fc_lookback <= 2048) settings.fc_lookback = stored.fc_lookback
+            // 380 saved before fc_rev 2 was the old default, not a choice.
+            const oldDefault = stored.fc_rev !== 2 && stored.fc_lookback === 380
+            if (!oldDefault && Number.isInteger(stored.fc_lookback) && stored.fc_lookback >= 20 && stored.fc_lookback <= 2048) settings.fc_lookback = stored.fc_lookback
             if (Number.isInteger(stored.fc_pred_len) && stored.fc_pred_len >= 6 && stored.fc_pred_len <= 240) settings.fc_pred_len = stored.fc_pred_len
             if (Number.isInteger(stored.fc_samples) && stored.fc_samples >= 1 && stored.fc_samples <= 10) settings.fc_samples = stored.fc_samples
         }
@@ -1368,6 +1422,7 @@ async function boot() {
         if (view === 'backtest') await restore(source)
         else if (view === 'forecast') await restoreForecast(source, null, true)
         else if (view === 'lab') await lab.activate()
+        else if (view === 'strategy') await strategy.activate()
     } catch (e) { note(e.message, true) }
     refreshTitle()
 }

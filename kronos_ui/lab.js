@@ -189,7 +189,7 @@ export function createLab({root, api, note, esc, fmt, dt, getContext, ensureMode
               <td><button class="linkbtn" data-openfc="${esc(r.id)}">${dt(r.created)}</button></td>
               <td>${esc(r.symbol_id)} · ${esc(r.interval)}</td>
               <td>${esc(r.model || '—')}</td>
-              <td>${r.signal === 'bullish' ? '<span class="sig-bull">偏多 ▲</span>' : r.signal === 'bearish' ? '<span class="sig-bear">偏空 ▼</span>' : '盤整'} ${r.expected_pct != null ? (r.expected_pct >= 0 ? '+' : '') + fmt(r.expected_pct, 2) + '%' : ''}</td>
+              <td>${!r.signal_reliable ? '<span class="sub">無可靠訊號</span>' : r.signal === 'bullish' ? '<span class="sig-bull">偏多 ▲</span>' : r.signal === 'bearish' ? '<span class="sig-bear">偏空 ▼</span>' : '盤整'} ${r.expected_pct != null ? (r.expected_pct >= 0 ? '+' : '') + fmt(r.expected_pct, 2) + '%' : ''}</td>
               <td>${r.matched}/${r.total}</td>
               <td>${r.mae != null ? fmt(r.mae, 2) : '待驗證'}</td>
               <td class="mint">${r.in_band_pct != null ? fmt(r.in_band_pct, 0) + '%' : '—'}</td>

@@ -80,7 +80,12 @@ data/Vest_*.csv
 data/*.csv.part
 data/.collector_state.json
 webui/forecasts/
+webui/alerts.json
+webui/buy_alert.json
+webui/buy_alert_forecasts.jsonl
 webui/benchmarks/
+webui/strategy_paper.json
+webui/buy_monitor.err
 webui/prediction_results/inputs/
 webui/prediction_results/prediction_2026*.json
 finetune_csv/data/Vest_*.csv
