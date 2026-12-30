@@ -1163,7 +1163,7 @@ async function boot() {
     try {
         const [status, rec] = await Promise.all([api('model-status'), api('run-history')])
         modelStatus = status
-        if (status.dashboard !== 14) {
+        if (status.dashboard !== 15) {
             note('畫面和服務版本不同，請關閉舊版 Kronos 服務視窗，再執行 start_kronos.bat。', true)
             return
         }

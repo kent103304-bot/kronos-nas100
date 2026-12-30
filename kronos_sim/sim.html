@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kronos · 模擬考試盤（1m K 線與風控）</title>
+  <meta name="color-scheme" content="dark">
+  <link rel="stylesheet" href="/sim-assets/sim.css">
+</head>
+<body>
+  <!-- Top Bar (Integrated with Kronos Navigation) -->
+  <header class="topbar">
+    <div class="top-left">
+      <a href="/nas100" class="brand" title="回到 Kronos 主工作台">
+        <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true"><path fill="#4bdfbd" d="M2 3h7v26H2zM11 14 22 3h9L15 19z"/><path fill="#2eae98" d="m11 18 5-5 15 16h-9z"/></svg>
+        <b>Kronos</b>
+      </a>
+      <nav class="knav" aria-label="Kronos 導覽">
+        <a href="/nas100">即時行情</a>
+        <a href="/sim" class="on" aria-current="page">模擬考試盤</a>
+        <a href="/strategy">策略系統</a>
+        <a href="/?market=nas100">歷史回測</a>
+        <a href="/lab">分析實驗室</a>
+      </nav>
+    </div>
+
+    <div class="quote-strip">
+      <span class="sym-tag" id="feedModeTag">SIM 1m</span>
+      <strong class="live-price" id="topPrice">28,057.00</strong>
+      <span class="live-chg" id="topChg">+0.00 (0.00%)</span>
+      <span class="ohlc" id="ohlcReadout"></span>
+      <span class="vwap-pill">VWAP <b id="vwapVal">—</b></span>
+    </div>
+
+    <div class="top-controls">
+      <button type="button" id="btnPause" class="tbtn">暫停</button>
+      <div class="spd-bar" role="group" aria-label="播放倍速">
+        <button type="button" class="spd on" data-spd="1">1x</button>
+        <button type="button" class="spd" data-spd="10">10x</button>
+        <button type="button" class="spd" data-spd="60">60x</button>
+      </div>
+      <button type="button" id="btnStep" class="tbtn" hidden title="CSV 重播單步推進 1 根 K 線">+1根</button>
+      <label class="tbtn file-btn" title="匯入 time,open,high,low,close,volume 格式 CSV 重播">
+        匯入 CSV
+        <input type="file" id="csvInput" accept=".csv,text/csv" hidden>
+      </label>
+      <button type="button" id="btnRandom" class="tbtn" hidden title="切回 28,057 隨機行情">切回隨機</button>
+      <button type="button" id="btnFit" class="tbtn" title="回到最新 K 線">回到最新</button>
+      <button type="button" id="btnReset" class="tbtn danger" title="重置模擬資金、持倉、掛單與歷史紀錄">重置</button>
+    </div>
+  </header>
+
+  <div id="lockBanner" class="lock-banner" hidden></div>
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <main class="desk">
+    <!-- Left Vertical Drawing Tool Rail -->
+    <aside class="tool-rail" aria-label="多單與空單工具列">
+      <button type="button" class="rail-btn on" data-tool="cursor" title="游標模式（平移縮放與價格軸 + 下單）">
+        <svg viewBox="0 0 24 24"><path d="M5 3l14 9-6.5 1.5L10 20 5 3z"/></svg>
+        <span>游標</span>
+      </button>
+      <button type="button" class="rail-btn long" data-tool="long" title="多單工具：點圖表放上綠色停利區與紅色停損區">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="8" rx="1.5" fill="#22c55e33" stroke="#34d399"/><rect x="4" y="12" width="16" height="8" rx="1.5" fill="#ef444433" stroke="#fb7185"/><path d="M12 10V6m0 0-2 2m2-2 2 2" stroke="#34d399"/></svg>
+        <span>多單</span>
+      </button>
+      <button type="button" class="rail-btn short" data-tool="short" title="空單工具：點圖表放上紅色停損區與綠色停利區">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="8" rx="1.5" fill="#ef444433" stroke="#fb7185"/><rect x="4" y="12" width="16" height="8" rx="1.5" fill="#22c55e33" stroke="#34d399"/><path d="M12 14v4m0 0-2-2m2 2 2-2" stroke="#34d399"/></svg>
+        <span>空單</span>
+      </button>
+      <button type="button" class="rail-btn" id="btnToggleVwap" title="顯示或隱藏 VWAP 線">
+        <svg viewBox="0 0 24 24"><path d="M3 16c4-2 6-8 10-7s5 4 8-3" stroke="#38bdf8"/></svg>
+        <span>VWAP</span>
+      </button>
+    </aside>
+
+    <!-- Center Chart Stage -->
+    <section class="chart-stage">
+      <div class="chart-wrap" id="chartWrap">
+        <div id="chartContainer" class="chart-container"></div>
+
+        <!-- Overlay Layer for Draggable Long/Short Box, Inline Order Bar, Entry/TP/SL Tags -->
+        <div class="overlay-layer" id="overlayLayer">
+          <!-- Step 1: Price-axis '+' button -->
+          <button type="button" id="axisPlus" class="axis-plus" hidden title="點擊在此價位開啟下單列">+</button>
+
+          <!-- Step 2–5: Draft Dashed Line + Inline Order Bar + Expandable '⋯' Panel -->
+          <div id="draftLine" class="draft-line" hidden></div>
+          <div id="inlineBar" class="inline-bar" hidden>
+            <button type="button" id="ibClose" class="ib-icon" title="關閉下單列">×</button>
+            <span id="ibPriceTag" class="ib-price" title="上下拖曳可調整委託價">28,057.00</span>
+            <input type="number" id="ibQty" class="ib-qty" min="0.0001" step="0.01" value="0.50" title="下單數量">
+            <button type="button" id="ibSubmit" class="ib-submit">買入限價</button>
+            <button type="button" id="ibMore" class="ib-icon" title="展開詳細下單選項">⋯</button>
+          </div>
+
+          <div id="morePanel" class="more-panel" hidden>
+            <div class="mp-row mp-seg">
+              <button type="button" id="mpBuy" class="mp-side buy">買入</button>
+              <button type="button" id="mpSell" class="mp-side sell">賣出</button>
+            </div>
+            <div class="mp-row mp-seg">
+              <button type="button" id="mpLimit" class="mp-type">限價</button>
+              <button type="button" id="mpStop" class="mp-type">停損</button>
+            </div>
+            <div class="mp-row mp-field">
+              <label for="mpPrice">委託價格</label>
+              <input type="number" id="mpPrice" step="any">
+            </div>
+            <div class="mp-row mp-pcts">
+              <button type="button" data-pct="25">25%</button>
+              <button type="button" data-pct="50">50%</button>
+              <button type="button" data-pct="75">75%</button>
+              <button type="button" data-pct="100">100%</button>
+            </div>
+            <div class="mp-row mp-total">
+              <span>總價值</span>
+              <b id="mpTotal">$0.00</b>
+            </div>
+            <div id="mpWarn" class="mp-warn" hidden></div>
+          </div>
+
+          <!-- Step 7–10: Interactive Entry Tag, TP Tag, SL Tag & Live Drag Preview -->
+          <div id="entryTag" class="pos-tag entry" hidden>
+            <span id="etSideQty" class="et-side">多 0.50</span>
+            <span id="etPnl" class="et-pnl">+$0.00</span>
+            <button type="button" id="etDragTp" class="et-drag tp" title="按住並上下拖曳設定停利">停利</button>
+            <button type="button" id="etDragSl" class="et-drag sl" title="按住並上下拖曳設定停損">停損</button>
+            <button type="button" id="etClose" class="et-x" title="立即市價平倉">×</button>
+          </div>
+
+          <div id="tpTag" class="pos-tag tp-tag" hidden title="按住上下拖曳調整停利價">
+            <span id="tpTagText">停利</span>
+            <button type="button" id="tpTagCancel" class="et-x" title="取消停利">×</button>
+          </div>
+
+          <div id="slTag" class="pos-tag sl-tag" hidden title="按住上下拖曳調整停損價">
+            <span id="slTagText">停損</span>
+            <button type="button" id="slTagCancel" class="et-x" title="取消停損">×</button>
+          </div>
+
+          <div id="dragGuide" class="drag-guide" hidden>
+            <span id="dragGuidePill" class="drag-guide-pill"></span>
+          </div>
+
+          <!-- Long / Short Visual Risk-Reward Box (Draggable TP / Entry / SL / Width) -->
+          <div id="rrOverlay" class="rr-overlay" hidden>
+            <div id="rrTpZone" class="rr-zone tp">
+              <span id="rrTpLabel" class="rr-zlabel"></span>
+              <div class="rr-edge tp" data-rrdrag="tp" title="上下拖曳調整停利"></div>
+            </div>
+            <div id="rrSlZone" class="rr-zone sl">
+              <span id="rrSlLabel" class="rr-zlabel"></span>
+              <div class="rr-edge sl" data-rrdrag="sl" title="上下拖曳調整停損"></div>
+            </div>
+            <div id="rrEntryLine" class="rr-entry" data-rrdrag="entry" title="上下拖曳調整進場價">
+              <span id="rrEntryLabel" class="rr-elabel"></span>
+            </div>
+            <div id="rrResizeR" class="rr-resize-r" data-rrdrag="width" title="左右拖曳調整框寬"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chart-footer">
+        <span id="chartHint">滑鼠移至圖表右側點「+」下單 · 成交後按住進場標籤的「停利 / 停損」直接拖曳設定 · 左側可選「多單 / 空單」風險算倉工具</span>
+        <span id="replayInfo" class="muted">隨機行情 · 最小跳動 0.25</span>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: Account KPIs, Long/Short Tool Card, Rules Settings -->
+    <aside class="right-panel">
+      <section class="card">
+        <div class="card-head">
+          <h2>模擬帳戶</h2>
+          <span id="acctStatus" class="pill ok">交易中</span>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <span>淨值</span>
+            <strong id="kEquity">$1,000.00</strong>
+          </div>
+          <div class="kpi">
+            <span>餘額</span>
+            <strong id="kBalance">$1,000.00</strong>
+          </div>
+          <div class="kpi">
+            <span>未平倉損益</span>
+            <strong id="kUnreal">$0.00</strong>
+          </div>
+          <div class="kpi">
+            <span>剩餘回撤</span>
+            <strong id="kDrawdown">$60.00</strong>
+            <div class="bar-track"><div id="ddFill" class="bar-fill"></div></div>
+          </div>
+          <div class="kpi full">
+            <div class="between">
+              <span>獲利目標 (<b id="kTargetGoal">$200.00</b>)</span>
+              <b id="kTargetRemain">剩餘 $200.00</b>
+            </div>
+            <div class="bar-track"><div id="ptFill" class="bar-fill pt"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Long / Short Tool Control Card (Always available when active, or quick-launch) -->
+      <section class="card rr-card" id="rrCard" hidden>
+        <div class="card-head">
+          <h2 id="rrCardTitle">多單風險規劃</h2>
+          <button type="button" id="rrCloseBtn" class="mini-btn">關閉</button>
+        </div>
+        <div class="rr-form">
+          <div class="rr-risk-row">
+            <label for="rrRiskVal">單筆風險</label>
+            <div class="rr-risk-inputs">
+              <input type="number" id="rrRiskVal" min="0.01" step="0.1" value="1">
+              <div class="seg-mini">
+                <button type="button" id="rrUnitPct" class="on">淨值 %</button>
+                <button type="button" id="rrUnitUsd">美元 $</button>
+              </div>
+            </div>
+          </div>
+          <div class="rr-price-grid">
+            <label>進場價<input type="number" id="rrEntryInp" step="any"></label>
+            <label>停損價<input type="number" id="rrSlInp" step="any"></label>
+            <label>停利價<input type="number" id="rrTpInp" step="any"></label>
+          </div>
+          <div class="rr-stats">
+            <div><span>停損點數</span><b id="rrSlPts">—</b></div>
+            <div><span>停利點數</span><b id="rrTpPts">—</b></div>
+            <div><span>風報比</span><b id="rrRatio">—</b></div>
+            <div><span>計算數量</span><b id="rrQty" class="accent">—</b></div>
+            <div><span>預計虧損</span><b id="rrEstLoss" class="dn">—</b></div>
+            <div><span>預計獲利</span><b id="rrEstProfit" class="up">—</b></div>
+          </div>
+          <div id="rrCapWarn" class="mp-warn" hidden>數量已達槓桿上限，已自動截斷。</div>
+          <div class="rr-btns">
+            <button type="button" id="rrMktBtn" class="act-btn mkt">市價進場</button>
+            <button type="button" id="rrOrdBtn" class="act-btn ord">掛單進場</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Rules & Parameters Settings -->
+      <section class="card">
+        <details id="cfgDetails" open>
+          <summary>規則與帳戶設定</summary>
+          <div class="cfg-grid">
+            <label>初始資金 ($)
+              <input type="number" id="cfgInit" min="10" step="100" value="1000">
+            </label>
+            <label>預設風險 (%)
+              <input type="number" id="cfgRisk" min="0.1" max="100" step="0.1" value="1">
+            </label>
+            <label>槓桿上限 (倍)
+              <input type="number" id="cfgLev" min="1" max="500" step="1" value="50">
+            </label>
+            <label>最大回撤 ($)
+              <input type="number" id="cfgMaxDD" min="1" step="5" value="60">
+            </label>
+            <label>獲利目標 ($)
+              <input type="number" id="cfgTarget" min="1" step="10" value="200">
+            </label>
+            <label>回撤計算方式
+              <select id="cfgDDMode">
+                <option value="peak">從最高淨值算</option>
+                <option value="initial">從初始資金算</option>
+              </select>
+            </label>
+            <label>手續費 ($/單位/邊)
+              <input type="number" id="cfgFee" min="0" step="0.1" value="0">
+            </label>
+            <label>滑價 (點)
+              <input type="number" id="cfgSlip" min="0" step="any" value="0">
+            </label>
+          </div>
+          <div class="cfg-foot">
+            <button type="button" id="btnSaveCfg" class="act-btn save">套用設定</button>
+            <small class="muted">1 單位每點 $1 · 單一淨部位（反向僅平倉）· 自動存檔於瀏覽器</small>
+          </div>
+        </details>
+      </section>
+    </aside>
+
+    <!-- Bottom Portfolio Tabs: 持倉 / 掛單 / 歷史 -->
+    <section class="dock card">
+      <div class="dock-head">
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab on" data-tab="positions">持倉 <span class="cnt" id="cntPos">0</span></button>
+          <button type="button" class="tab" data-tab="orders">掛單 <span class="cnt" id="cntOrd">0</span></button>
+          <button type="button" class="tab" data-tab="history">歷史 <span class="cnt" id="cntHist">0</span></button>
+        </div>
+        <div class="dock-tools">
+          <button type="button" id="btnClearOrders" class="mini-btn" hidden>全部撤單</button>
+        </div>
+      </div>
+      <div class="dock-body" id="dockBody"></div>
+    </section>
+  </main>
+
+  <script src="/sim-assets/lightweight-charts.standalone.production.js"></script>
+  <script src="/sim-assets/sim_engine.js"></script>
+  <script src="/sim-assets/sim.js"></script>
+</body>
+</html>

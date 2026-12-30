@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ['HF_HUB_OFFLINE'] = '1'
 ROOT = Path(__file__).resolve().parent
-DASHBOARD_VERSION = 14
+DASHBOARD_VERSION = 15
 PORT = 7070
 URL = f'http://127.0.0.1:{PORT}'
 
@@ -58,6 +58,7 @@ paper_trader.install(app)
 app.view_functions['forecast_page'] = lambda: redirect('/strategy')
 
 UI = ROOT / 'kronos_ui'
+SIM_UI = ROOT / 'kronos_sim'
 
 
 def dashboard():
@@ -70,6 +71,18 @@ app.view_functions['index'] = dashboard
 @app.get('/paper')
 def paper_page():
     return dashboard()
+
+
+@app.get('/sim')
+def sim_page():
+    return send_file(SIM_UI / 'sim.html', max_age=0, conditional=False)
+
+
+@app.get('/sim-assets/<name>')
+def sim_asset(name):
+    if name not in ('sim.css', 'sim.js', 'sim_engine.js', 'lightweight-charts.standalone.production.js'):
+        abort(404)
+    return send_from_directory(SIM_UI, name, max_age=0)
 
 
 @app.get('/desk/<name>')
