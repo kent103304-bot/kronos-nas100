@@ -114,14 +114,16 @@ export function makeLive(canvas, report, opts = {}) {
     let bars = [], step = 300_000, interval = '5m', symbolId = 'NAS100', decimals = 2;
     let price = priceFmt(2), axis = axisFmt(2);
     let n = 0, skip = 0, cursor = null, geom = null, gesture = null;
+    let yZoom = 1, yAxisDrag = null;
     let frame = 0, pendingTap = null;
     let tradeLines = [], pricePickCb = null, pickMode = false, drawConsumed = false;
+    let tradeLineDragCb = null, tradeDrag = null, hoveredTradeLine = null;
     const listen = (event, fn) => canvas.addEventListener(event, fn, {
         signal: listeners.signal, passive: false
     });
 
     function defaultCount() {
-        return canvas.clientWidth < 700 ? 72 : 160;
+        return canvas.clientWidth < 700 ? 64 : 108;
     }
 
     function schedule() {
@@ -178,6 +180,12 @@ export function makeLive(canvas, report, opts = {}) {
         const margin = Math.max((hi - lo) * .077, .5);
         hi += margin;
         lo -= margin;
+        if (yZoom !== 1) {
+            const midP = (hi + lo) / 2;
+            const halfSpan = ((hi - lo) / 2) * yZoom;
+            hi = midP + halfSpan;
+            lo = midP - halfSpan;
+        }
         const y = p => top + (bottom - top) * (hi - p) / (hi - lo);
         const getPrice = py => hi - (hi - lo) * (py - top) / (bottom - top);
         const vscale = (heightV - 4) / (maxV || 1);
@@ -213,7 +221,7 @@ export function makeLive(canvas, report, opts = {}) {
             return bars[loI].t + frac * (bars[hiI].t - bars[loI].t);
         };
         const drawMap = {
-            left, right, top, bottom, unit, step, w, slice,
+            left, right, top, bottom, unit, step, w, slice, hi, lo,
             barX: x, priceToY: y, yToPrice: getPrice, timeToX, xToTime,
         };
         geom.top = top;
@@ -390,39 +398,83 @@ export function makeLive(canvas, report, opts = {}) {
             rect(right + 2, Math.round(py) - 10, w - right - 5, 20, bg);
             text(value, w - 9, py, '#f3f7fc', 'right');
         };
-        // Draw paper-trading position / SL / TP / pending order overlays
+        // Draw paper-trading position zones, entry markers, and draggable SL / TP / order overlays
         if (tradeLines.length) {
             const usedLeftY = [];
+            // 1. Subtle shaded profit / risk bands behind lines for open positions
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(0, top, right, bottom - top);
+            ctx.clip();
             for (const tl of tradeLines) {
-                if (!Number.isFinite(tl.price)) continue;
-                const py = y(tl.price);
+                if (tl.kind !== 'position' || !Number.isFinite(tl.price)) continue;
+                const entryY = y(tl.price);
+                const startX = tl.openMs ? clamp(timeToX(tl.openMs), 0, right - 18) : 0;
+                const bandW = Math.max(18, right - startX);
+                const tpPrice = (tradeDrag && tradeDrag.posId === tl.posId && tradeDrag.field === 'tp') ? tradeDrag.price : tl.tp;
+                const slPrice = (tradeDrag && tradeDrag.posId === tl.posId && tradeDrag.field === 'sl') ? tradeDrag.price : tl.sl;
+                if (Number.isFinite(tpPrice)) {
+                    const tpY = y(tpPrice);
+                    ctx.fillStyle = '#22c55e18';
+                    ctx.fillRect(startX, Math.min(entryY, tpY), bandW, Math.abs(tpY - entryY));
+                }
+                if (Number.isFinite(slPrice)) {
+                    const slY = y(slPrice);
+                    ctx.fillStyle = '#f43f5e18';
+                    ctx.fillRect(startX, Math.min(entryY, slY), bandW, Math.abs(slY - entryY));
+                }
+                // Entry directional triangle marker on the entry candle
+                if (tl.openMs && entryY >= top && entryY <= bottom) {
+                    const ex = timeToX(tl.openMs);
+                    if (ex >= 0 && ex <= right) {
+                        const isLong = tl.side === 'long';
+                        ctx.fillStyle = isLong ? '#4ddfc1' : '#ff8997';
+                        ctx.beginPath();
+                        if (isLong) {
+                            ctx.moveTo(ex, entryY - 7); ctx.lineTo(ex - 6, entryY + 5); ctx.lineTo(ex + 6, entryY + 5);
+                        } else {
+                            ctx.moveTo(ex, entryY + 7); ctx.lineTo(ex - 6, entryY - 5); ctx.lineTo(ex + 6, entryY - 5);
+                        }
+                        ctx.closePath(); ctx.fill();
+                    }
+                }
+            }
+            ctx.restore();
+
+            // 2. Horizontal lines, pills & right-axis tags
+            for (const tl of tradeLines) {
+                const effPrice = (tradeDrag && tl.posId && tradeDrag.posId === tl.posId && tradeDrag.field === tl.field)
+                    ? tradeDrag.price : tl.price;
+                if (!Number.isFinite(effPrice)) continue;
+                const py = y(effPrice);
                 if (py < top - 4 || py > bottom + 4) continue;
                 const sy = snap(py);
+                const isHot = (hoveredTradeLine && tl.posId && hoveredTradeLine.posId === tl.posId && hoveredTradeLine.field === tl.field) ||
+                    (tradeDrag && tl.posId && tradeDrag.posId === tl.posId && tradeDrag.field === tl.field);
                 ctx.save();
                 ctx.strokeStyle = tl.color || '#4ddfc1';
-                ctx.lineWidth = tl.width || 1.25;
+                ctx.lineWidth = isHot ? 2.2 : (tl.width || 1.25);
                 if (tl.dash?.length) ctx.setLineDash(tl.dash);
                 ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(right, sy); ctx.stroke();
                 ctx.setLineDash([]);
-                // Right axis price badge
-                tagAt(clamp(py, 11, bottom - 11), axis.format(tl.price), tl.tagBg || tl.color || '#1f5e54');
-                // Left badge with trade label & PnL
+                tagAt(clamp(py, 11, bottom - 11), axis.format(effPrice), tl.tagBg || tl.color || '#1f5e54');
                 if (tl.label) {
                     let ly = clamp(py, top + 12, bottom - 12);
                     for (const prev of usedLeftY) {
                         if (Math.abs(ly - prev) < 20) ly = clamp(prev + (ly >= prev ? 20 : -20), top + 12, bottom - 12);
                     }
                     usedLeftY.push(ly);
+                    const lblTxt = isHot && (tl.field === 'sl' || tl.field === 'tp') ? tl.label + ' ↕' : tl.label;
                     ctx.font = '600 11px "Segoe UI", "Microsoft JhengHei UI", sans-serif';
-                    const twW = Math.ceil(ctx.measureText(tl.label).width) + 14;
+                    const twW = Math.ceil(ctx.measureText(lblTxt).width) + 14;
                     const rx = left + 4, ry = Math.round(ly) - 10;
                     ctx.fillStyle = tl.pillBg || '#0f1b24e8';
-                    ctx.strokeStyle = tl.color || '#4ddfc1';
-                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = isHot ? '#ffffff' : (tl.color || '#4ddfc1');
+                    ctx.lineWidth = isHot ? 1.5 : 1;
                     ctx.beginPath(); ctx.roundRect(rx, ry, twW, 19, 4); ctx.fill(); ctx.stroke();
                     ctx.fillStyle = tl.pillFg || '#edf3f9';
                     ctx.textAlign = 'left';
-                    ctx.fillText(tl.label, rx + 7, ry + 10);
+                    ctx.fillText(lblTxt, rx + 7, ry + 10);
                 }
                 ctx.restore();
             }
@@ -473,6 +525,7 @@ export function makeLive(canvas, report, opts = {}) {
     function reset(size) {
         n = Number.isFinite(size) ? size : defaultCount();
         skip = 0;
+        yZoom = 1;
         cursor = null;
         gesture = null;
         active.clear();
@@ -577,32 +630,90 @@ export function makeLive(canvas, report, opts = {}) {
         const box = canvas.getBoundingClientRect();
         return {x: e.clientX - box.left, y: e.clientY - box.top};
     }
+    function hitTradeLine(p) {
+        if (!geom?.map || !tradeLines.length || p.x < 0 || p.x > geom.right) return null;
+        for (const tl of tradeLines) {
+            if (!tl.posId || (tl.field !== 'sl' && tl.field !== 'tp') || !Number.isFinite(tl.price)) continue;
+            const py = geom.map.priceToY(tl.price);
+            if (Math.abs(p.y - py) <= 9) return tl;
+        }
+        return null;
+    }
+
+    function refreshCursorStyle(p) {
+        if (pickMode) { canvas.style.cursor = 'cell'; return; }
+        if (yAxisDrag || tradeDrag) { canvas.style.cursor = 'ns-resize'; return; }
+        if (geom && p && p.x >= geom.right && p.y <= geom.bottom) { canvas.style.cursor = 'ns-resize'; return; }
+        if (hoveredTradeLine) { canvas.style.cursor = 'ns-resize'; return; }
+        const dc = drawMgr?.getCursor?.();
+        if (dc) { canvas.style.cursor = dc; return; }
+        canvas.style.cursor = gesture ? 'grabbing' : 'crosshair';
+    }
+
     listen('pointerdown', e => {
         if (!geom || e.button !== 0 || active.size > 1) return;
         const p = position(e);
+        // Right price-axis drag for vertical Y-scale zoom
+        if (p.x >= geom.right && p.y <= geom.bottom) {
+            yAxisDrag = {startY: p.y, startZoom: yZoom};
+            canvas.setPointerCapture(e.pointerId);
+            refreshCursorStyle(p);
+            return;
+        }
+        // Dragging live position SL / TP line directly on chart
+        if (!pickMode && !e.shiftKey && (!drawMgr || !drawMgr.isBusy())) {
+            const hitTl = hitTradeLine(p);
+            if (hitTl) {
+                tradeDrag = {posId: hitTl.posId, field: hitTl.field, price: hitTl.price};
+                canvas.setPointerCapture(e.pointerId);
+                refreshCursorStyle(p);
+                schedule();
+                return;
+            }
+        }
         if (drawMgr && !pickMode && !e.shiftKey && geom.map && drawMgr.onPointerDown(p.x, p.y, geom.map)) {
             drawConsumed = true;
             canvas.setPointerCapture(e.pointerId);
+            refreshCursorStyle(p);
             schedule();
             return;
         }
         active.set(e.pointerId, p);
         canvas.setPointerCapture(e.pointerId);
         gestureStart();
+        refreshCursorStyle(p);
     });
     listen('pointermove', e => {
         if (!geom) return;
         const p = position(e);
+        if (yAxisDrag) {
+            const dy = p.y - yAxisDrag.startY;
+            yZoom = clamp(yAxisDrag.startZoom * Math.exp(dy * 0.006), 0.25, 4.0);
+            refreshCursorStyle(p);
+            schedule();
+            return;
+        }
+        if (tradeDrag && geom.map) {
+            const cy = clamp(p.y, geom.top, geom.bottom);
+            tradeDrag.price = geom.map.yToPrice(cy);
+            cursor = p;
+            refreshCursorStyle(p);
+            schedule();
+            return;
+        }
         if (drawConsumed && drawMgr && geom.map) {
             cursor = p;
-            drawMgr.onPointerMove(p.x, p.y, geom.map);
+            drawMgr.onPointerMove(p.x, p.y, geom.map, true);
+            refreshCursorStyle(p);
             schedule();
             return;
         }
         if (!active.has(e.pointerId)) {
             if (!gesture && e.pointerType !== 'touch') {
                 cursor = p;
-                if (drawMgr && geom.map) drawMgr.onPointerMove(p.x, p.y, geom.map);
+                hoveredTradeLine = (!drawMgr || !drawMgr.isBusy()) ? hitTradeLine(p) : null;
+                if (drawMgr && geom.map) drawMgr.onPointerMove(p.x, p.y, geom.map, false);
+                refreshCursorStyle(p);
                 schedule();
             }
             return;
@@ -618,9 +729,25 @@ export function makeLive(canvas, report, opts = {}) {
         }
     });
     function finish(e) {
+        if (yAxisDrag) {
+            yAxisDrag = null;
+            refreshCursorStyle(position(e));
+            return;
+        }
+        if (tradeDrag) {
+            const done = tradeDrag;
+            tradeDrag = null;
+            if (e.type === 'pointerup' && tradeLineDragCb && Number.isFinite(done.price)) {
+                tradeLineDragCb(done.posId, done.field, done.price);
+            }
+            refreshCursorStyle(position(e));
+            schedule();
+            return;
+        }
         if (drawConsumed) {
             drawConsumed = false;
             drawMgr?.onPointerUp();
+            refreshCursorStyle(position(e));
             schedule();
             return;
         }
@@ -710,6 +837,7 @@ export function makeLive(canvas, report, opts = {}) {
             schedule();
         },
         onPricePick(cb) { pricePickCb = cb; },
+        onTradeLineDrag(cb) { tradeLineDragCb = cb; },
         armPricePick(activePick) {
             pickMode = Boolean(activePick);
             canvas.style.cursor = pickMode ? 'cell' : 'crosshair';

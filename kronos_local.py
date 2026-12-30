@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ['HF_HUB_OFFLINE'] = '1'
 ROOT = Path(__file__).resolve().parent
-DASHBOARD_VERSION = 13
+DASHBOARD_VERSION = 14
 PORT = 7070
 URL = f'http://127.0.0.1:{PORT}'
 

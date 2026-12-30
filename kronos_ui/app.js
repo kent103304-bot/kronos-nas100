@@ -976,14 +976,16 @@ on('emptyRun', () => run(!choice))
 
 // ==================== Live Chart & Drawing Toolbar ====================
 const DRAW_TOOLS = [
-    ['cursor',  '游標',     '選取、拖曳調整繪圖或平移圖表'],
-    ['trend',   '趨勢線',   '兩點畫趨勢線（含漲跌幅度顯示）'],
-    ['ray',     '射線',     '兩點向右無限延伸射線'],
-    ['hline',   '水平線',   '單擊畫支撐／壓力水平價位線'],
-    ['rect',    '矩形區間', '兩點標記支撐壓力帶或盤整區'],
-    ['fib',     '費波回撤', '兩點畫黃金分割回撤（0%–100%）'],
-    ['measure', '測量尺',   '量測兩點間價差、漲跌幅與 K 線根數'],
-    ['text',    '文字',     '在指定價位加上文字筆記標籤'],
+    ['cursor',   '游標',     '選取、拖曳調整繪圖或平移圖表'],
+    ['longpos',  '▲ 做多圖', '單擊放上多頭紅綠盈虧比框（可拖曳止盈／止損／寬度，並一鍵帶入下單）'],
+    ['shortpos', '▼ 做空圖', '單擊放上空頭紅綠盈虧比框（可拖曳止盈／止損／寬度，並一鍵帶入下單）'],
+    ['trend',    '趨勢線',   '按住拖曳或兩點點擊畫趨勢線'],
+    ['ray',      '射線',     '按住拖曳或兩點點擊向右延伸射線'],
+    ['hline',    '水平線',   '單擊畫支撐／壓力水平價位線'],
+    ['rect',     '矩形區間', '按住拖曳標記支撐壓力帶或盤整區'],
+    ['fib',      '費波回撤', '按住拖曳畫黃金分割回撤（0%–100%）'],
+    ['measure',  '測量尺',   '按住拖曳量測價差、漲跌幅與 K 線根數'],
+    ['text',     '文字',     '單擊在指定價位加上文字筆記標籤'],
 ]
 const DRAW_COLORS = ['#38bdf8', '#4ddfc1', '#f3bc5c', '#ff8997', '#c084fc']
 
@@ -1022,6 +1024,7 @@ function renderDrawBar() {
         '<button type="button" id="dMag" class="drawbtn ' + (st.magnet ? 'on' : '') + '" title="磁吸模式：自動貼合 K 線開高低收">磁吸</button>' +
         '<button type="button" id="dVis" class="drawbtn ' + (st.visible ? '' : 'off') + '" title="隱藏或顯示全部繪圖">' + (st.visible ? '顯示' : '已隱藏') + '</button>' +
         '<button type="button" id="dUndo" class="drawbtn" ' + (st.canUndo ? '' : 'disabled') + ' title="復原上一步（Ctrl+Z）">復原</button>' +
+        (st.selectedPos ? '<button type="button" id="dApplyPos" class="drawbtn apply ' + st.selectedPos.side + '" title="把這張做多／做空圖的進場、止盈、止損直接帶入右側模擬下單">帶入下單</button>' : '') +
         (st.selectedId ? '<button type="button" id="dDel" class="drawbtn danger" title="刪除選取繪圖（Delete）">刪除</button>' : '') +
         '<button type="button" id="dClear" class="drawbtn" ' + (st.count ? '' : 'disabled') + ' title="清空目前標的的所有繪圖">清空' + (st.count ? ' (' + st.count + ')' : '') + '</button>' +
         '</div>'
@@ -1030,6 +1033,17 @@ function renderDrawBar() {
     $('dMag').onclick = () => drawMgr.toggleMagnet()
     $('dVis').onclick = () => drawMgr.toggleVisible()
     $('dUndo').onclick = () => drawMgr.undo()
+    if ($('dApplyPos')) $('dApplyPos').onclick = () => {
+        const setup = drawMgr.getSelectedPositionSetup()
+        if (setup) {
+            if (!paperDesk.isVisible()) {
+                $('togglePaper').classList.add('active')
+                $('liveGrid').classList.remove('solo')
+            }
+            paperDesk.applySetup(setup)
+            requestAnimationFrame(() => feedPlot.resize())
+        }
+    }
     if ($('dDel')) $('dDel').onclick = () => drawMgr.deleteSelected()
     $('dClear').onclick = () => drawMgr.clearAll()
 }
@@ -1069,6 +1083,7 @@ const paperDesk = createPaperDesk({
     armPricePick: onFlag => feedPlot.armPricePick(onFlag),
     onSwitchSymbol: sym => { if (sym !== symbolId) switchSymbol(sym) }
 })
+feedPlot.onTradeLineDrag((posId, field, newPrice) => paperDesk.modifyPositionLine(posId, field, newPrice))
 on('togglePaper', () => {
     const isOn = paperDesk.toggleVisible()
     $('togglePaper').classList.toggle('active', isOn)
@@ -1148,7 +1163,7 @@ async function boot() {
     try {
         const [status, rec] = await Promise.all([api('model-status'), api('run-history')])
         modelStatus = status
-        if (status.dashboard !== 13) {
+        if (status.dashboard !== 14) {
             note('畫面和服務版本不同，請關閉舊版 Kronos 服務視窗，再執行 start_kronos.bat。', true)
             return
         }

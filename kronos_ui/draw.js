@@ -1,6 +1,6 @@
 // Chart Drawing Tools engine for Kronos Live K-Line Chart.
-// All drawings are stored in data coordinates (timeMs, price) so they remain anchored
-// across pan, zoom, resize, and timeframe switches, and persist per symbol in localStorage.
+// Supports both click-drag-release AND click-move-click smoothly, plus TradingView-style
+// Long Position & Short Position Risk/Reward boxes, dynamic hover cursors, and per-symbol persistence.
 
 const STORAGE_PREFIX = 'kronos.drawings.v1.'
 const FIB_LEVELS = [
@@ -51,15 +51,18 @@ export function createDrawingManager({onChange, requestText}) {
     let loadedSymbol = null
     let tool = 'cursor'
     let color = '#38bdf8'
-    let magnet = true
+    let magnet = false         // Default OFF so freehand dragging feels smooth & un-sticky
     let visible = true
     let items = []
     let undoStack = []
     let selectedId = null
-    let draft = null           // {type, color, p1, p2}
-    let measureBox = null      // temporary completed measurement
+    let hoveredHit = null      // {id, handle, cursor}
+    let draft = null           // in-progress drawing
+    let draftDownPx = null     // pointerdown position to distinguish drag-release vs 2-click
+    let draftDragged = false
+    let measureBox = null      // temporary completed ruler
     let hoverSnap = null       // {x, y} when magnet snaps while drawing
-    let dragState = null       // {id, handle, startMouse, origP1, origP2}
+    let dragState = null       // dragging existing drawing or handle
 
     function notify() {
         onChange?.(getState())
@@ -71,7 +74,10 @@ export function createDrawingManager({onChange, requestText}) {
         loadedSymbol = next
         symbolId = next
         selectedId = null
+        hoveredHit = null
         draft = null
+        draftDownPx = null
+        draftDragged = false
         measureBox = null
         undoStack = []
         try {
@@ -106,9 +112,9 @@ export function createDrawingManager({onChange, requestText}) {
             const b = map.slice[i]
             if (b) {
                 const bx = map.barX(i)
-                if (Math.abs(px - bx) <= Math.max(18, map.unit * 0.9)) {
+                if (Math.abs(px - bx) <= Math.max(14, map.unit * 0.7)) {
                     const candidates = [b.h, b.l, b.o, b.cl]
-                    let bestP = null, bestDy = 24
+                    let bestP = null, bestDy = 15
                     for (const c of candidates) {
                         const cy = map.priceToY(c)
                         const dy = Math.abs(cy - clampedY)
@@ -130,48 +136,82 @@ export function createDrawingManager({onChange, requestText}) {
         return {t, p, x: sx, y: sy, snapped}
     }
 
+    function posBoxGeom(d, map) {
+        const x1 = map.timeToX(d.p1.t)
+        const x2 = map.timeToX(d.p2.t)
+        const leftX = Math.min(x1, x2)
+        const rightX = Math.max(x1, x2, leftX + 26)
+        const midX = (leftX + rightX) / 2
+        const yEntry = map.priceToY(d.p1.p)
+        const yTp = map.priceToY(d.tp)
+        const ySl = map.priceToY(d.sl)
+        return {x1, x2, leftX, rightX, midX, yEntry, yTp, ySl}
+    }
+
     function hitTest(px, py, map) {
         if (!visible) return null
-        // Check newest drawings first
         for (let idx = items.length - 1; idx >= 0; idx--) {
             const d = items[idx]
             const x1 = map.timeToX(d.p1.t), y1 = map.priceToY(d.p1.p)
+
+            if (d.type === 'longpos' || d.type === 'shortpos') {
+                const g = posBoxGeom(d, map)
+                // Check draggable handles first (generous 14px radius)
+                if (Math.hypot(px - g.midX, py - g.yTp) <= 14 || (px >= g.leftX && px <= g.rightX && Math.abs(py - g.yTp) <= 8)) {
+                    return {id: d.id, handle: 'tp', cursor: 'ns-resize'}
+                }
+                if (Math.hypot(px - g.midX, py - g.ySl) <= 14 || (px >= g.leftX && px <= g.rightX && Math.abs(py - g.ySl) <= 8)) {
+                    return {id: d.id, handle: 'sl', cursor: 'ns-resize'}
+                }
+                if (Math.hypot(px - g.rightX, py - g.yEntry) <= 14) {
+                    return {id: d.id, handle: 'width', cursor: 'ew-resize'}
+                }
+                if (Math.hypot(px - g.leftX, py - g.yEntry) <= 14) {
+                    return {id: d.id, handle: 'entry', cursor: 'move'}
+                }
+                const minY = Math.min(g.yTp, g.ySl, g.yEntry)
+                const maxY = Math.max(g.yTp, g.ySl, g.yEntry)
+                if (px >= g.leftX - 4 && px <= g.rightX + 4 && py >= minY - 4 && py <= maxY + 4) {
+                    return {id: d.id, handle: 'body', cursor: 'move'}
+                }
+                continue
+            }
+
             if (d.type === 'hline') {
-                if (Math.abs(py - y1) <= 8 && px >= 0 && px <= map.right) {
-                    return {id: d.id, handle: 'body'}
+                if (Math.abs(py - y1) <= 10 && px >= 0 && px <= map.right) {
+                    return {id: d.id, handle: 'body', cursor: 'ns-resize'}
                 }
                 continue
             }
             if (d.type === 'text') {
-                if (px >= x1 - 10 && px <= x1 + Math.max(60, (d.text?.length || 4) * 11 + 20) && Math.abs(py - y1) <= 15) {
-                    return {id: d.id, handle: 'p1'}
+                const estW = Math.max(70, (d.text?.length || 4) * 12 + 24)
+                if (px >= x1 - 12 && px <= x1 + estW && Math.abs(py - y1) <= 16) {
+                    return {id: d.id, handle: 'p1', cursor: 'move'}
                 }
                 continue
             }
+
             const x2 = map.timeToX(d.p2.t), y2 = map.priceToY(d.p2.p)
-            if (Math.hypot(px - x1, py - y1) <= 10) return {id: d.id, handle: 'p1'}
-            if (Math.hypot(px - x2, py - y2) <= 10) return {id: d.id, handle: 'p2'}
+            if (Math.hypot(px - x1, py - y1) <= 14) return {id: d.id, handle: 'p1', cursor: 'grab'}
+            if (Math.hypot(px - x2, py - y2) <= 14) return {id: d.id, handle: 'p2', cursor: 'grab'}
 
             if (d.type === 'trend') {
-                if (distToSegment(px, py, x1, y1, x2, y2) <= 8) return {id: d.id, handle: 'body'}
+                if (distToSegment(px, py, x1, y1, x2, y2) <= 11) return {id: d.id, handle: 'body', cursor: 'move'}
             } else if (d.type === 'ray') {
                 const end = rayEnd(x1, y1, x2, y2, map.right)
-                if (distToSegment(px, py, x1, y1, end.x, end.y) <= 8) return {id: d.id, handle: 'body'}
+                if (distToSegment(px, py, x1, y1, end.x, end.y) <= 11) return {id: d.id, handle: 'body', cursor: 'move'}
             } else if (d.type === 'rect' || d.type === 'fib') {
                 const minX = Math.min(x1, x2), maxX = Math.max(x1, x2)
                 const minY = Math.min(y1, y2), maxY = Math.max(y1, y2)
                 if (d.type === 'rect') {
-                    const nearEdge =
-                        (px >= minX - 6 && px <= maxX + 6 && (Math.abs(py - minY) <= 8 || Math.abs(py - maxY) <= 8)) ||
-                        (py >= minY - 6 && py <= maxY + 6 && (Math.abs(px - minX) <= 8 || Math.abs(px - maxX) <= 8))
-                    if (nearEdge || (px >= minX && px <= maxX && py >= minY && py <= maxY)) {
-                        return {id: d.id, handle: 'body'}
+                    if (px >= minX - 8 && px <= maxX + 8 && py >= minY - 8 && py <= maxY + 8) {
+                        return {id: d.id, handle: 'body', cursor: 'move'}
                     }
                 } else {
-                    if (px >= minX - 6 && px <= maxX + 6 && py >= minY - 8 && py <= maxY + 8) {
+                    if (px >= minX - 8 && px <= maxX + 8 && py >= minY - 10 && py <= maxY + 10) {
                         for (const lv of FIB_LEVELS) {
                             const ly = map.priceToY(d.p1.p + (d.p2.p - d.p1.p) * lv.r)
-                            if (Math.abs(py - ly) <= 8) return {id: d.id, handle: 'body'}
+                            if (Math.abs(py - ly) <= 10) return {id: d.id, handle: 'body', cursor: 'move'}
                         }
                     }
                 }
@@ -180,11 +220,52 @@ export function createDrawingManager({onChange, requestText}) {
         return null
     }
 
-    // Pointer handlers return true if drawing layer consumed the event
+    function createPositionDrawing(type, pt, map) {
+        // Compute clean default risk/reward distance from visible chart span (~10% SL, ~20% TP -> 1:2 R:R)
+        const visSpan = Math.max((map.hi - map.lo) * 0.11, pt.p * 0.0015)
+        const isLong = type === 'longpos'
+        const sl = isLong ? pt.p - visSpan : pt.p + visSpan
+        const tp = isLong ? pt.p + visSpan * 2 : pt.p - visSpan * 2
+        const widthMs = Math.max(map.step * 18, (map.xToTime(map.right) - map.xToTime(map.left)) * 0.18)
+        return {
+            id: uid(),
+            type,
+            color: isLong ? '#4ddfc1' : '#ff8997',
+            p1: {t: pt.t, p: pt.p},
+            p2: {t: pt.t + widthMs, p: pt.p},
+            tp,
+            sl,
+        }
+    }
+
+    function commitDraft() {
+        if (!draft) return
+        if (draft.type === 'measure') {
+            measureBox = {...draft}
+            draft = null
+            draftDownPx = null
+            draftDragged = false
+            hoverSnap = null
+            tool = 'cursor'
+            notify()
+            return
+        }
+        pushUndo()
+        const item = {id: uid(), ...draft}
+        items.push(item)
+        selectedId = item.id
+        draft = null
+        draftDownPx = null
+        draftDragged = false
+        hoverSnap = null
+        save()
+        tool = 'cursor'
+        notify()
+    }
+
     function onPointerDown(px, py, map) {
         if (px < 0 || px > map.right || py < map.top || py > map.bottom) return false
 
-        // Clear any lingering ruler on click
         if (measureBox && tool !== 'measure') {
             measureBox = null
             notify()
@@ -209,6 +290,8 @@ export function createDrawingManager({onChange, requestText}) {
                 startP: map.yToPrice(py),
                 origP1: {...item.p1},
                 origP2: item.p2 ? {...item.p2} : null,
+                origTp: item.tp,
+                origSl: item.sl,
                 moved: false,
             }
             notify()
@@ -217,6 +300,7 @@ export function createDrawingManager({onChange, requestText}) {
 
         // Active drawing tool
         const pt = snapPoint(px, py, map)
+
         if (tool === 'hline') {
             pushUndo()
             const item = {id: uid(), type: 'hline', color, p1: {t: pt.t, p: pt.p}}
@@ -228,6 +312,31 @@ export function createDrawingManager({onChange, requestText}) {
             notify()
             return true
         }
+
+        if (tool === 'longpos' || tool === 'shortpos') {
+            pushUndo()
+            const item = createPositionDrawing(tool, pt, map)
+            items.push(item)
+            selectedId = item.id
+            save()
+            tool = 'cursor'
+            hoverSnap = null
+            // Immediately allow dragging its width/entry if the user holds & drags!
+            dragState = {
+                id: item.id,
+                handle: 'width',
+                startT: pt.t,
+                startP: pt.p,
+                origP1: {...item.p1},
+                origP2: {...item.p2},
+                origTp: item.tp,
+                origSl: item.sl,
+                moved: false,
+            }
+            notify()
+            return true
+        }
+
         if (tool === 'text') {
             const anchor = {t: pt.t, p: pt.p}
             const curColor = color
@@ -252,41 +361,53 @@ export function createDrawingManager({onChange, requestText}) {
             return true
         }
 
-        // 2-click tools: trend, ray, rect, fib, measure
+        // 2-point tools: trend, ray, rect, fib, measure
+        // Supports BOTH press-drag-release AND click-move-click!
         if (!draft) {
             measureBox = null
             draft = {type: tool, color, p1: {t: pt.t, p: pt.p}, p2: {t: pt.t, p: pt.p}}
+            draftDownPx = {x: px, y: py}
+            draftDragged = false
             selectedId = null
             notify()
             return true
         } else {
             draft.p2 = {t: pt.t, p: pt.p}
-            if (draft.type === 'measure') {
-                measureBox = {...draft}
-                draft = null
-                hoverSnap = null
-                tool = 'cursor'
-                notify()
-                return true
-            }
-            pushUndo()
-            const item = {id: uid(), ...draft}
-            items.push(item)
-            selectedId = item.id
-            draft = null
-            hoverSnap = null
-            save()
-            tool = 'cursor'
-            notify()
+            commitDraft()
             return true
         }
     }
 
-    function onPointerMove(px, py, map) {
+    function onPointerMove(px, py, map, isDown = false) {
         if (dragState) {
             const item = items.find(i => i.id === dragState.id)
             if (!item) { dragState = null; return false }
             dragState.moved = true
+            const clampedY = Math.max(map.top, Math.min(map.bottom, py))
+            const curP = map.yToPrice(clampedY)
+            const curT = map.xToTime(px)
+
+            if (item.type === 'longpos' || item.type === 'shortpos') {
+                const isLong = item.type === 'longpos'
+                const minGap = Math.max((map.hi - map.lo) * 0.008, item.p1.p * 0.0001)
+                if (dragState.handle === 'tp') {
+                    item.tp = isLong ? Math.max(item.p1.p + minGap, curP) : Math.min(item.p1.p - minGap, curP)
+                } else if (dragState.handle === 'sl') {
+                    item.sl = isLong ? Math.min(item.p1.p - minGap, curP) : Math.max(item.p1.p + minGap, curP)
+                } else if (dragState.handle === 'width') {
+                    item.p2 = {t: Math.max(item.p1.t + map.step * 2, curT), p: item.p1.p}
+                } else {
+                    // Move entire position box (entry + tp + sl together)
+                    const dt = curT - dragState.startT
+                    const dp = curP - dragState.startP
+                    item.p1 = {t: dragState.origP1.t + dt, p: dragState.origP1.p + dp}
+                    item.p2 = {t: dragState.origP2.t + dt, p: dragState.origP1.p + dp}
+                    item.tp = dragState.origTp + dp
+                    item.sl = dragState.origSl + dp
+                }
+                return true
+            }
+
             if (dragState.handle === 'p1') {
                 const pt = snapPoint(px, py, map)
                 item.p1 = {t: pt.t, p: pt.p}
@@ -294,8 +415,6 @@ export function createDrawingManager({onChange, requestText}) {
                 const pt = snapPoint(px, py, map)
                 item.p2 = {t: pt.t, p: pt.p}
             } else {
-                const curT = map.xToTime(px)
-                const curP = map.yToPrice(Math.max(map.top, Math.min(map.bottom, py)))
                 const dt = curT - dragState.startT
                 const dp = curP - dragState.startP
                 item.p1 = {t: dragState.origP1.t + dt, p: dragState.origP1.p + dp}
@@ -306,26 +425,53 @@ export function createDrawingManager({onChange, requestText}) {
             return true
         }
 
+        if (draft) {
+            const pt = snapPoint(px, py, map)
+            hoverSnap = pt.snapped ? {x: pt.x, y: pt.y} : null
+            draft.p2 = {t: pt.t, p: pt.p}
+            if (isDown && draftDownPx && Math.hypot(px - draftDownPx.x, py - draftDownPx.y) > 8) {
+                draftDragged = true
+            }
+            return true
+        }
+
         if (tool !== 'cursor' && px >= 0 && px <= map.right && py >= map.top && py <= map.bottom) {
             const pt = snapPoint(px, py, map)
             hoverSnap = pt.snapped ? {x: pt.x, y: pt.y} : null
-            if (draft) {
-                draft.p2 = {t: pt.t, p: pt.p}
-            }
-            return Boolean(draft)
+            hoveredHit = null
+            return false
         }
+
         hoverSnap = null
+        if (tool === 'cursor' && px >= 0 && px <= map.right && py >= map.top && py <= map.bottom) {
+            hoveredHit = hitTest(px, py, map)
+        } else {
+            hoveredHit = null
+        }
         return false
     }
 
     function onPointerUp() {
-        if (!dragState) return false
-        const wasMoved = dragState.moved
-        dragState = null
-        if (wasMoved) save()
-        else undoStack.pop() // no movement occurred
-        notify()
-        return true
+        if (dragState) {
+            const wasMoved = dragState.moved
+            dragState = null
+            if (wasMoved) save()
+            else if (undoStack.length) undoStack.pop()
+            notify()
+            return true
+        }
+        if (draft && draftDragged) {
+            commitDraft()
+            return true
+        }
+        return false
+    }
+
+    function getCursor() {
+        if (dragState) return 'grabbing'
+        if (tool !== 'cursor') return 'crosshair'
+        if (hoveredHit) return hoveredHit.cursor || 'move'
+        return null
     }
 
     function drawPill(ctx, textStr, x, y, bg, border, fg = '#edf3f9') {
@@ -346,33 +492,105 @@ export function createDrawingManager({onChange, requestText}) {
         return tw
     }
 
-    function drawHandle(ctx, x, y, col) {
+    function drawHandle(ctx, x, y, col, active = false) {
         ctx.beginPath()
-        ctx.arc(x, y, 5, 0, Math.PI * 2)
-        ctx.fillStyle = '#0e1520'
+        ctx.arc(x, y, active ? 7 : 5.5, 0, Math.PI * 2)
+        ctx.fillStyle = active ? col : '#0e1520'
         ctx.fill()
         ctx.lineWidth = 2
-        ctx.strokeStyle = col
+        ctx.strokeStyle = active ? '#ffffff' : col
         ctx.stroke()
     }
 
-    function drawOne(ctx, d, map, axisFmt, isSelected, isDraft) {
+    function drawOne(ctx, d, map, axisFmt, isSelected, isHovered, isDraft) {
         const col = d.color || '#38bdf8'
         const x1 = map.timeToX(d.p1.t), y1 = map.priceToY(d.p1.p)
+
+        // TradingView-style Long Position / Short Position Risk-Reward Box
+        if (d.type === 'longpos' || d.type === 'shortpos') {
+            const isLong = d.type === 'longpos'
+            const g = posBoxGeom(d, map)
+            const wBox = g.rightX - g.leftX
+            const tpTop = Math.min(g.yEntry, g.yTp), tpH = Math.abs(g.yTp - g.yEntry)
+            const slTop = Math.min(g.yEntry, g.ySl), slH = Math.abs(g.ySl - g.yEntry)
+
+            // Green profit zone & red loss zone
+            ctx.fillStyle = isSelected ? '#22c55e36' : '#22c55e24'
+            ctx.fillRect(g.leftX, tpTop, wBox, tpH)
+            ctx.fillStyle = isSelected ? '#f43f5e36' : '#f43f5e24'
+            ctx.fillRect(g.leftX, slTop, wBox, slH)
+
+            // Borders
+            ctx.lineWidth = isSelected || isHovered ? 1.8 : 1.2
+            ctx.strokeStyle = '#34d399'
+            ctx.strokeRect(g.leftX + 0.5, tpTop + 0.5, wBox - 1, Math.max(1, tpH - 1))
+            ctx.strokeStyle = '#fb7185'
+            ctx.strokeRect(g.leftX + 0.5, slTop + 0.5, wBox - 1, Math.max(1, slH - 1))
+
+            // Entry center line
+            const ey = Math.round(g.yEntry) + 0.5
+            ctx.strokeStyle = isSelected ? '#ffffff' : '#cbd5e1cc'
+            ctx.lineWidth = isSelected ? 1.8 : 1.3
+            ctx.beginPath(); ctx.moveTo(g.leftX, ey); ctx.lineTo(g.rightX, ey); ctx.stroke()
+
+            // Metrics
+            const reward = Math.abs(d.tp - d.p1.p)
+            const risk = Math.abs(d.p1.p - d.sl)
+            const rr = risk > 0 ? reward / risk : 0
+            const tpPct = d.p1.p ? (reward / d.p1.p) * 100 : 0
+            const slPct = d.p1.p ? (risk / d.p1.p) * 100 : 0
+
+            const labelX = Math.max(6, Math.min(map.right - 180, g.leftX + 6))
+            if (tpH >= 18) {
+                const ty = isLong ? tpTop + 12 : tpTop + tpH - 12
+                drawPill(ctx, '止盈 ' + axisFmt.format(d.tp) + ' (+' + tpPct.toFixed(2) + '%)', labelX, ty, '#0b2618e8', '#34d399', '#86efac')
+            }
+            if (slH >= 18) {
+                const sy = isLong ? slTop + slH - 12 : slTop + 12
+                drawPill(ctx, '止損 ' + axisFmt.format(d.sl) + ' (-' + slPct.toFixed(2) + '%)', labelX, sy, '#2b0f17e8', '#fb7185', '#fda4af')
+            }
+            drawPill(
+                ctx,
+                (isLong ? '▲ 做多 ' : '▼ 做空 ') + axisFmt.format(d.p1.p) + ' · R:R 1:' + rr.toFixed(2),
+                labelX,
+                g.yEntry,
+                isLong ? '#0d2b28f2' : '#2d121bf2',
+                isLong ? '#4ddfc1' : '#ff8997',
+                '#f8fafc',
+            )
+
+            // Always show subtle handles when hovered or selected
+            if (isSelected || isHovered) {
+                drawHandle(ctx, g.midX, g.yTp, '#34d399', hoveredHit?.id === d.id && hoveredHit.handle === 'tp')
+                drawHandle(ctx, g.midX, g.ySl, '#fb7185', hoveredHit?.id === d.id && hoveredHit.handle === 'sl')
+                drawHandle(ctx, g.leftX, g.yEntry, '#edf3f9', hoveredHit?.id === d.id && hoveredHit.handle === 'entry')
+                drawHandle(ctx, g.rightX, g.yEntry, '#38bdf8', hoveredHit?.id === d.id && hoveredHit.handle === 'width')
+            }
+            if (isSelected) {
+                return {
+                    tags: [
+                        {y: g.yTp, label: axisFmt.format(d.tp), bg: '#166534', fg: '#ecfdf5'},
+                        {y: g.yEntry, label: axisFmt.format(d.p1.p), bg: isLong ? '#166053' : '#8b293b', fg: '#ffffff'},
+                        {y: g.ySl, label: axisFmt.format(d.sl), bg: '#881337', fg: '#fff1f2'},
+                    ]
+                }
+            }
+            return null
+        }
 
         if (d.type === 'hline') {
             const sy = Math.round(y1) + 0.5
             ctx.strokeStyle = col
-            ctx.lineWidth = isSelected ? 2 : 1.4
+            ctx.lineWidth = isSelected || isHovered ? 2.2 : 1.4
             ctx.setLineDash(isSelected ? [] : [6, 4])
             ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(map.right, sy); ctx.stroke()
             ctx.setLineDash([])
-            return {tag: {y: y1, label: axisFmt.format(d.p1.p), bg: col}}
+            return {tags: [{y: y1, label: axisFmt.format(d.p1.p), bg: col, fg: '#07131a'}]}
         }
 
         if (d.type === 'text') {
-            drawPill(ctx, d.text || '標註', x1, y1, '#0f1824eb', col, '#edf3f9')
-            if (isSelected) drawHandle(ctx, x1, y1, '#ffffff')
+            drawPill(ctx, d.text || '標註', x1, y1, '#0f1824eb', isSelected ? '#ffffff' : col, '#edf3f9')
+            if (isSelected || isHovered) drawHandle(ctx, x1, y1, '#ffffff')
             return null
         }
 
@@ -381,15 +599,15 @@ export function createDrawingManager({onChange, requestText}) {
         if (d.type === 'trend' || d.type === 'ray') {
             const end = d.type === 'ray' ? rayEnd(x1, y1, x2, y2, map.right) : {x: x2, y: y2}
             ctx.strokeStyle = col
-            ctx.lineWidth = isSelected ? 2.2 : 1.7
+            ctx.lineWidth = isSelected || isHovered ? 2.4 : 1.7
             ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(end.x, end.y); ctx.stroke()
-            if (isSelected || isDraft) {
-                drawHandle(ctx, x1, y1, col)
-                drawHandle(ctx, x2, y2, col)
+            if (isSelected || isHovered || isDraft) {
+                drawHandle(ctx, x1, y1, col, hoveredHit?.id === d.id && hoveredHit.handle === 'p1')
+                drawHandle(ctx, x2, y2, col, hoveredHit?.id === d.id && hoveredHit.handle === 'p2')
                 const diff = d.p2.p - d.p1.p
                 const pct = d.p1.p ? (diff / d.p1.p) * 100 : 0
                 const lbl = (diff >= 0 ? '+' : '') + axisFmt.format(diff) + ' (' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%)'
-                const mx = Math.max(8, Math.min(map.right - 130, (x1 + x2) / 2))
+                const mx = Math.max(8, Math.min(map.right - 135, (x1 + x2) / 2))
                 const my = Math.max(map.top + 14, Math.min(map.bottom - 14, (y1 + y2) / 2 - 16))
                 drawPill(ctx, lbl, mx, my, '#0d1522ee', col)
             }
@@ -399,14 +617,14 @@ export function createDrawingManager({onChange, requestText}) {
         if (d.type === 'rect') {
             const rx = Math.min(x1, x2), ry = Math.min(y1, y2)
             const rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1)
-            ctx.fillStyle = col + '22'
+            ctx.fillStyle = col + (isSelected ? '30' : '20')
             ctx.fillRect(rx, ry, rw, rh)
             ctx.strokeStyle = col
-            ctx.lineWidth = isSelected ? 2 : 1.3
+            ctx.lineWidth = isSelected || isHovered ? 2.2 : 1.3
             ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1))
-            if (isSelected || isDraft) {
-                drawHandle(ctx, x1, y1, col)
-                drawHandle(ctx, x2, y2, col)
+            if (isSelected || isHovered || isDraft) {
+                drawHandle(ctx, x1, y1, col, hoveredHit?.id === d.id && hoveredHit.handle === 'p1')
+                drawHandle(ctx, x2, y2, col, hoveredHit?.id === d.id && hoveredHit.handle === 'p2')
                 const hiP = Math.max(d.p1.p, d.p2.p), loP = Math.min(d.p1.p, d.p2.p)
                 const pct = loP ? ((hiP - loP) / loP) * 100 : 0
                 drawPill(ctx, '區間 ' + axisFmt.format(hiP - loP) + ' (' + pct.toFixed(2) + '%)', Math.max(8, rx + 4), Math.max(map.top + 14, ry - 12), '#0d1522ee', col)
@@ -416,17 +634,15 @@ export function createDrawingManager({onChange, requestText}) {
 
         if (d.type === 'fib') {
             const leftX = Math.min(x1, x2), rightX = Math.max(x1, x2)
-            const spanW = Math.max(60, rightX - leftX)
+            const spanW = Math.max(70, rightX - leftX)
             const drawRight = leftX + spanW
             const spanP = d.p2.p - d.p1.p
 
-            // Golden pocket shade (0.382 - 0.618)
             const y382 = map.priceToY(d.p1.p + spanP * 0.382)
             const y618 = map.priceToY(d.p1.p + spanP * 0.618)
-            ctx.fillStyle = '#38bdf814'
+            ctx.fillStyle = '#38bdf818'
             ctx.fillRect(leftX, Math.min(y382, y618), spanW, Math.abs(y618 - y382))
 
-            // Guide diagonal
             ctx.strokeStyle = '#94a3b866'
             ctx.lineWidth = 1
             ctx.setLineDash([4, 4])
@@ -438,16 +654,16 @@ export function createDrawingManager({onChange, requestText}) {
             for (const lv of FIB_LEVELS) {
                 const lvP = d.p1.p + spanP * lv.r
                 const ly = Math.round(map.priceToY(lvP)) + 0.5
-                ctx.strokeStyle = lv.col + (isSelected ? 'ee' : 'b8')
-                ctx.lineWidth = (lv.r === 0.5 || lv.r === 0.618) ? 1.5 : 1.1
+                ctx.strokeStyle = lv.col + (isSelected || isHovered ? 'ee' : 'b8')
+                ctx.lineWidth = (lv.r === 0.5 || lv.r === 0.618) ? 1.6 : 1.1
                 ctx.beginPath(); ctx.moveTo(leftX, ly); ctx.lineTo(drawRight, ly); ctx.stroke()
                 ctx.fillStyle = lv.col
                 ctx.textAlign = 'left'
                 ctx.fillText(lv.label + ' (' + axisFmt.format(lvP) + ')', leftX + 4, ly - 8)
             }
-            if (isSelected || isDraft) {
-                drawHandle(ctx, x1, y1, col)
-                drawHandle(ctx, x2, y2, col)
+            if (isSelected || isHovered || isDraft) {
+                drawHandle(ctx, x1, y1, col, hoveredHit?.id === d.id && hoveredHit.handle === 'p1')
+                drawHandle(ctx, x2, y2, col, hoveredHit?.id === d.id && hoveredHit.handle === 'p2')
             }
             return null
         }
@@ -457,14 +673,13 @@ export function createDrawingManager({onChange, requestText}) {
             const mc = up ? '#4ddfc1' : '#ff8997'
             const rx = Math.min(x1, x2), ry = Math.min(y1, y2)
             const rw = Math.abs(x2 - x1), rh = Math.abs(y2 - y1)
-            ctx.fillStyle = up ? '#4ddfc11e' : '#ff89971e'
+            ctx.fillStyle = up ? '#4ddfc122' : '#ff899722'
             ctx.fillRect(rx, ry, rw, rh)
             ctx.strokeStyle = mc
-            ctx.lineWidth = 1.2
+            ctx.lineWidth = 1.3
             ctx.setLineDash([4, 3])
             ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1))
             ctx.setLineDash([])
-            // Center crosshair arrows
             const cx = rx + rw / 2, cy = ry + rh / 2
             ctx.beginPath(); ctx.moveTo(rx, cy); ctx.lineTo(rx + rw, cy); ctx.moveTo(cx, ry); ctx.lineTo(cx, ry + rh); ctx.stroke()
 
@@ -473,7 +688,7 @@ export function createDrawingManager({onChange, requestText}) {
             const barsCnt = Math.round(Math.abs(d.p2.t - d.p1.t) / Math.max(1, map.step))
             const line1 = (diff >= 0 ? '+' : '') + axisFmt.format(diff) + ' (' + (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%)'
             const line2 = barsCnt + ' 根 K 線 · ' + fmtDuration(d.p2.t - d.p1.t)
-            const bx = Math.max(8, Math.min(map.right - 165, cx - 75))
+            const bx = Math.max(8, Math.min(map.right - 185, cx - 85))
             const by = up ? Math.max(map.top + 26, ry - 26) : Math.min(map.bottom - 26, ry + rh + 22)
             drawPill(ctx, line1 + '  |  ' + line2, bx, by, '#0d1522f2', mc, mc)
             return null
@@ -489,15 +704,15 @@ export function createDrawingManager({onChange, requestText}) {
             ctx.rect(0, map.top, map.right, map.bottom - map.top)
             ctx.clip()
             for (const d of items) {
-                const res = drawOne(ctx, d, map, axisFmt, d.id === selectedId, false)
-                if (res?.tag) rightTags.push(res.tag)
+                const res = drawOne(ctx, d, map, axisFmt, d.id === selectedId, hoveredHit?.id === d.id, false)
+                if (res?.tags) rightTags.push(...res.tags)
             }
             if (draft) {
-                const res = drawOne(ctx, draft, map, axisFmt, false, true)
-                if (res?.tag) rightTags.push(res.tag)
+                const res = drawOne(ctx, draft, map, axisFmt, false, false, true)
+                if (res?.tags) rightTags.push(...res.tags)
             }
             if (measureBox) {
-                drawOne(ctx, measureBox, map, axisFmt, false, false)
+                drawOne(ctx, measureBox, map, axisFmt, false, false, false)
             }
             if (hoverSnap && tool !== 'cursor') {
                 ctx.beginPath()
@@ -512,12 +727,11 @@ export function createDrawingManager({onChange, requestText}) {
             }
             ctx.restore()
 
-            // Draw right-axis tags for horizontal lines outside clip
             for (const tag of rightTags) {
                 const py = Math.max(11, Math.min(map.bottom - 11, tag.y))
                 ctx.fillStyle = tag.bg
                 ctx.fillRect(map.right + 2, Math.round(py) - 10, map.w - map.right - 5, 20)
-                ctx.fillStyle = '#07131a'
+                ctx.fillStyle = tag.fg || '#07131a'
                 ctx.font = '600 11px "Segoe UI","Microsoft JhengHei UI",sans-serif'
                 ctx.textAlign = 'right'
                 ctx.textBaseline = 'middle'
@@ -529,7 +743,10 @@ export function createDrawingManager({onChange, requestText}) {
     function setTool(next) {
         tool = next || 'cursor'
         draft = null
+        draftDownPx = null
+        draftDragged = false
         hoverSnap = null
+        hoveredHit = null
         if (tool !== 'cursor') selectedId = null
         notify()
     }
@@ -538,7 +755,7 @@ export function createDrawingManager({onChange, requestText}) {
         color = next || '#38bdf8'
         if (selectedId) {
             const item = items.find(i => i.id === selectedId)
-            if (item) {
+            if (item && item.type !== 'longpos' && item.type !== 'shortpos') {
                 pushUndo()
                 item.color = color
                 save()
@@ -563,6 +780,7 @@ export function createDrawingManager({onChange, requestText}) {
         pushUndo()
         items = items.filter(i => i.id !== selectedId)
         selectedId = null
+        hoveredHit = null
         save()
         notify()
         return true
@@ -574,6 +792,8 @@ export function createDrawingManager({onChange, requestText}) {
             items = JSON.parse(undoStack.pop())
             selectedId = null
             draft = null
+            draftDownPx = null
+            draftDragged = false
             save()
             notify()
             return true
@@ -587,7 +807,10 @@ export function createDrawingManager({onChange, requestText}) {
         if (items.length) pushUndo()
         items = []
         selectedId = null
+        hoveredHit = null
         draft = null
+        draftDownPx = null
+        draftDragged = false
         measureBox = null
         save()
         notify()
@@ -596,6 +819,8 @@ export function createDrawingManager({onChange, requestText}) {
     function cancelActive() {
         if (draft || measureBox || tool !== 'cursor' || selectedId) {
             draft = null
+            draftDownPx = null
+            draftDragged = false
             measureBox = null
             tool = 'cursor'
             selectedId = null
@@ -606,7 +831,20 @@ export function createDrawingManager({onChange, requestText}) {
         return false
     }
 
+    function getSelectedPositionSetup() {
+        if (!selectedId) return null
+        const item = items.find(i => i.id === selectedId)
+        if (!item || (item.type !== 'longpos' && item.type !== 'shortpos')) return null
+        return {
+            side: item.type === 'longpos' ? 'long' : 'short',
+            entry: item.p1.p,
+            tp: item.tp,
+            sl: item.sl,
+        }
+    }
+
     function getState() {
+        const selPos = getSelectedPositionSetup()
         return {
             tool,
             color,
@@ -614,6 +852,7 @@ export function createDrawingManager({onChange, requestText}) {
             visible,
             count: items.length,
             selectedId,
+            selectedPos: selPos,
             canUndo: undoStack.length > 0,
             drawing: Boolean(draft),
         }
@@ -624,6 +863,7 @@ export function createDrawingManager({onChange, requestText}) {
         onPointerDown,
         onPointerMove,
         onPointerUp,
+        getCursor,
         render,
         setTool,
         setColor,
@@ -633,6 +873,7 @@ export function createDrawingManager({onChange, requestText}) {
         undo,
         clearAll,
         cancelActive,
+        getSelectedPositionSetup,
         getState,
         isBusy: () => tool !== 'cursor' || Boolean(draft) || Boolean(dragState),
     }

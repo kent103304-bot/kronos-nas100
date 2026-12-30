@@ -96,35 +96,47 @@ export function createPaperDesk({
             const pnlStr = (pnl >= 0 ? '+$' : '-$') + fmt(Math.abs(pnl), 2)
             const roeStr = (p.roe_pct >= 0 ? '+' : '') + fmt(p.roe_pct, 1) + '%'
             lines.push({
+                kind: 'position',
+                posId: p.id,
+                side: p.side,
+                openMs: p.open_ms || null,
+                tp: p.tp != null ? Number(p.tp) : null,
+                sl: p.sl != null ? Number(p.sl) : null,
                 price: Number(p.entry_price),
                 color: isLong ? '#4ddfc1' : '#ff8997',
                 tagBg: isLong ? '#186859' : '#8d3242',
                 pillBg: isLong ? '#0d2624ee' : '#2b1219ee',
                 pillFg: isLong ? '#a6f6e5' : '#ffc0c8',
-                width: 1.5,
+                width: 1.6,
                 dash: [],
-                label: (isLong ? '多 ' : '空 ') + p.leverage + 'x · ' + pnlStr + ' (' + roeStr + ')',
+                label: (isLong ? '▲ 多 ' : '▼ 空 ') + p.leverage + 'x · ' + pnlStr + ' (' + roeStr + ')',
             })
             if (p.tp != null) {
                 lines.push({
+                    kind: 'tp',
+                    posId: p.id,
+                    field: 'tp',
                     price: Number(p.tp),
                     color: '#34d399',
                     tagBg: '#166534',
                     pillBg: '#0c2418e8',
                     pillFg: '#86efac',
-                    width: 1.15,
+                    width: 1.25,
                     dash: [5, 4],
                     label: '止盈 TP',
                 })
             }
             if (p.sl != null) {
                 lines.push({
+                    kind: 'sl',
+                    posId: p.id,
+                    field: 'sl',
                     price: Number(p.sl),
                     color: '#fb7185',
                     tagBg: '#881337',
                     pillBg: '#2a0f18e8',
                     pillFg: '#fda4af',
-                    width: 1.15,
+                    width: 1.25,
                     dash: [5, 4],
                     label: '止損 SL',
                 })
@@ -812,8 +824,48 @@ export function createPaperDesk({
 
     function toggleVisible() {
         visible = !visible
-        renderTicket()
+        renderTicket(true)
         return visible
+    }
+
+    function applySetup({side: nextSide, entry, tp, sl}) {
+        const ctx = getContext()
+        const dec = decFor(ctx.symbolId)
+        const lp = getLivePrice()
+        side = nextSide === 'short' ? 'short' : 'long'
+        if (lp && Number.isFinite(entry) && Math.abs(entry - lp) / lp > 0.0008) {
+            orderType = (side === 'long' ? entry < lp : entry > lp) ? 'limit' : 'stop'
+            priceInput = Number(entry).toFixed(dec)
+        } else {
+            orderType = 'market'
+            priceInput = ''
+        }
+        tpInput = Number.isFinite(tp) ? Number(tp).toFixed(dec) : ''
+        slInput = Number.isFinite(sl) ? Number(sl).toFixed(dec) : ''
+        visible = true
+        renderTicket(true)
+        note(`已將${side === 'long' ? '做多圖' : '做空圖'}的進場／止盈／止損帶入右側模擬下單面板！`)
+        setTimeout(() => note(), 3500)
+    }
+
+    async function modifyPositionLine(posId, field, newPrice) {
+        const pos = (state?.positions || []).find(p => p.id === posId)
+        if (!pos) return
+        const dec = decFor(pos.symbol_id)
+        const rounded = Number(Number(newPrice).toFixed(dec))
+        try {
+            const res = await api('paper/position/modify', {
+                pos_id: posId,
+                [field]: rounded,
+                keep_unset: true,
+            })
+            state = res.state
+            note(`已拖曳更新 ${pos.symbol_name} ${field === 'tp' ? '止盈 TP' : '止損 SL'} → ${fmt(rounded, dec)}`)
+            setTimeout(() => note(), 3000)
+        } catch (e) {
+            note(e.message, true)
+        }
+        renderAll()
     }
 
     return {
@@ -821,6 +873,8 @@ export function createPaperDesk({
         onFeedUpdate,
         onSymbolChange,
         toggleVisible,
+        applySetup,
+        modifyPositionLine,
         isVisible: () => visible,
         renderAll,
     }

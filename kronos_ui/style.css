@@ -145,7 +145,13 @@ nav a.on,.tabs button.on{color:var(--cyan)}nav a.on:after,.tabs>button.on:after{
 .drawtools,.drawmeta,.drawcolors{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .drawtools button,.drawbtn{font-size:12px;padding:4px 9px;border-radius:6px;border:1px solid transparent;color:#9eb0c7;background:transparent;font-weight:600}
 .drawtools button:hover,.drawbtn:hover:not(:disabled){background:#1a2433;color:#fff}
+.drawtools button[data-dtool=longpos]{color:#6ee7cc;border-color:#1e4a44;background:#0e2523}
+.drawtools button[data-dtool=longpos].on,.drawtools button[data-dtool=longpos]:hover{background:#154039;border-color:#34d399;color:#a7f3d0}
+.drawtools button[data-dtool=shortpos]{color:#fda4af;border-color:#53232f;background:#271117}
+.drawtools button[data-dtool=shortpos].on,.drawtools button[data-dtool=shortpos]:hover{background:#431924;border-color:#fb7185;color:#ffe4e6}
 .drawtools button.on,.drawbtn.on{border-color:#2d6a62;background:#142f2d;color:var(--cyan)}
+.drawbtn.apply.long{background:#19876e;border-color:#4ddfc1;color:#fff}
+.drawbtn.apply.short{background:#be374e;border-color:#ff8997;color:#fff}
 .drawbtn.off{border-color:#5a4722;background:#292112;color:var(--amber)}
 .drawbtn.danger{border-color:#69323e;background:#28151a;color:#ffb4be}.drawbtn.danger:hover{background:#3e1d26;color:#fff}
 .drawcolors{padding:0 6px;border-left:1px solid #222e3d;border-right:1px solid #222e3d;margin:0 2px;gap:6px}
@@ -247,7 +253,7 @@ output{color:var(--cyan)}.runrow{width:100%;text-align:left;padding:12px 13px;ga
 .lines [data-line=ema50] em{border-color:#f472b6}
 .lines [data-line=boll] em{border-color:#38bdf8;border-top-style:dashed}
 #vwap{color:#4da9ff}#vwma{color:#efc16d}#ema20{color:#c084fc}#ema50{color:#f472b6}#boll{color:#38bdf8}.lines [data-line=volume] i{color:var(--cyan)}
-#livePanel:not(.large) .plotbox{height:clamp(290px,calc(100dvh - 442px),960px)}
+#livePanel:not(.large) .plotbox{height:clamp(350px,calc(100dvh - 385px),780px)}
 #state{display:flex;align-items:center;gap:6px;font-size:12px;color:#afbecf}
 #state:before{content:"";width:7px;height:7px;background:var(--cyan);border-radius:50%}#state.bad:before{background:#ffb35d}
 #ohlc{gap:4px 19px;min-height:38px;margin-bottom:5px}#ohlc b{font-size:13px;margin-left:5px}#quote{border-left:1px solid #303b4b;padding-left:18px;margin-left:5px}
