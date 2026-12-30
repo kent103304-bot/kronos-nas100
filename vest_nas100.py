@@ -33,13 +33,13 @@ SYMBOL_ORDER = ('NAS100', 'SPX500', 'BTC', 'ETH', 'SOL', 'NVDA', 'TSLA', 'AAPL',
 DEFAULT_SYMBOL = 'NAS100'
 
 INTERVALS = {
-    '1m':  {'step': 60_000,     'label': '1 分鐘',  'ttl': 5},
-    '5m':  {'step': 300_000,    'label': '5 分鐘',  'ttl': 8},
-    '15m': {'step': 900_000,    'label': '15 分鐘', 'ttl': 10},
-    '30m': {'step': 1_800_000,  'label': '30 分鐘', 'ttl': 12},
-    '1h':  {'step': 3_600_000,  'label': '1 小時',  'ttl': 15},
-    '4h':  {'step': 14_400_000, 'label': '4 小時',  'ttl': 20},
-    '1d':  {'step': 86_400_000, 'label': '1 天',    'ttl': 30},
+    '1m':  {'step': 60_000,     'label': '1 分鐘',  'ttl': 3},
+    '5m':  {'step': 300_000,    'label': '5 分鐘',  'ttl': 4},
+    '15m': {'step': 900_000,    'label': '15 分鐘', 'ttl': 5},
+    '30m': {'step': 1_800_000,  'label': '30 分鐘', 'ttl': 8},
+    '1h':  {'step': 3_600_000,  'label': '1 小時',  'ttl': 10},
+    '4h':  {'step': 14_400_000, 'label': '4 小時',  'ttl': 15},
+    '1d':  {'step': 86_400_000, 'label': '1 天',    'ttl': 25},
 }
 INTERVAL_ORDER = ('1m', '5m', '15m', '30m', '1h', '4h', '1d')
 DEFAULT_INTERVAL = '5m'

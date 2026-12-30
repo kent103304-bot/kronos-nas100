@@ -3,6 +3,7 @@ import {makeLive} from './live.js'
 import {createLab} from './lab.js'
 import {createAlerts} from './alerts.js'
 import {createStrategy} from './strategy.js'
+import {createPaperDesk} from './paper.js'
 
 const $ = id => document.getElementById(id)
 const q = sel => Array.from(document.querySelectorAll(sel))
@@ -52,13 +53,13 @@ let SYMBOLS = DEFAULT_SYMBOLS
 let SYM_MAP = Object.fromEntries(SYMBOLS.map(s => [s.id, s]))
 
 const INTERVALS = [
-    {id: '1m',  label: '1 分鐘',  step: 60_000,     spans: [[60, '1 小時'], [120, '2 小時'], [240, '4 小時'], [501, '全部']], refresh: 10000},
-    {id: '5m',  label: '5 分鐘',  step: 300_000,    spans: [[72, '6 小時'], [144, '12 小時'], [288, '24 小時'], [501, '全部']], refresh: 15000},
-    {id: '15m', label: '15 分鐘', step: 900_000,    spans: [[48, '12 小時'], [96, '24 小時'], [288, '3 天'], [501, '全部']], refresh: 15000},
-    {id: '30m', label: '30 分鐘', step: 1_800_000,  spans: [[48, '1 天'], [144, '3 天'], [336, '7 天'], [501, '全部']], refresh: 20000},
-    {id: '1h',  label: '1 小時',  step: 3_600_000,  spans: [[48, '2 天'], [120, '5 天'], [240, '10 天'], [501, '全部']], refresh: 30000},
-    {id: '4h',  label: '4 小時',  step: 14_400_000, spans: [[42, '7 天'], [90, '15 天'], [180, '30 天'], [501, '全部']], refresh: 30000},
-    {id: '1d',  label: '1 天',    step: 86_400_000, spans: [[30, '30 天'], [90, '90 天'], [180, '180 天'], [501, '全部']], refresh: 60000},
+    {id: '1m',  label: '1 分鐘',  step: 60_000,     spans: [[60, '1 小時'], [120, '2 小時'], [240, '4 小時'], [501, '全部']], refresh: 5000},
+    {id: '5m',  label: '5 分鐘',  step: 300_000,    spans: [[72, '6 小時'], [144, '12 小時'], [288, '24 小時'], [501, '全部']], refresh: 5000},
+    {id: '15m', label: '15 分鐘', step: 900_000,    spans: [[48, '12 小時'], [96, '24 小時'], [288, '3 天'], [501, '全部']], refresh: 8000},
+    {id: '30m', label: '30 分鐘', step: 1_800_000,  spans: [[48, '1 天'], [144, '3 天'], [336, '7 天'], [501, '全部']], refresh: 10000},
+    {id: '1h',  label: '1 小時',  step: 3_600_000,  spans: [[48, '2 天'], [120, '5 天'], [240, '10 天'], [501, '全部']], refresh: 15000},
+    {id: '4h',  label: '4 小時',  step: 14_400_000, spans: [[42, '7 天'], [90, '15 天'], [180, '30 天'], [501, '全部']], refresh: 20000},
+    {id: '1d',  label: '1 天',    step: 86_400_000, spans: [[30, '30 天'], [90, '90 天'], [180, '180 天'], [501, '全部']], refresh: 30000},
 ]
 const IV_MAP = Object.fromEntries(INTERVALS.map(v => [v.id, v]))
 const DEMO = 'Kronos_sample.csv'
@@ -167,7 +168,7 @@ const route = new URL(location.href)
 const initTf = IV_MAP[route.searchParams.get('tf')] ? route.searchParams.get('tf') : '5m'
 const initSymParam = (route.searchParams.get('sym') || 'NAS100').toUpperCase()
 let symbolId = SYM_MAP[initSymParam] ? initSymParam : 'NAS100'
-let view = route.pathname === '/nas100' ? 'live'
+let view = (route.pathname === '/nas100' || route.pathname === '/paper') ? 'live'
     : route.pathname === '/lab' ? 'lab'
     : route.pathname === '/strategy' || route.pathname === '/forecast' ? 'strategy'
     : 'backtest'
@@ -276,7 +277,7 @@ function refreshTitle() {
     show('tfBadge', isVest)
     if (isVest) text('tfBadge', interval)
     text('source', isVest ? 'Vest Markets · ' + curSym.api + ' · ' + tfSpec.label + ' K 線' : source === DEMO ? 'Kronos 範例資料' : '本機行情檔')
-    const pageTitle = isLive ? '即時行情' : isLab ? '分析實驗室' : isStrat ? '策略系統' : '歷史回測'
+    const pageTitle = isLive ? '即時模擬盤' : isLab ? '分析實驗室' : isStrat ? '策略系統' : '歷史回測'
     document.title = (isVest ? curSym.name + ' ' + interval : sourceName(source)) + ' · ' + pageTitle + ' | Kronos'
 
     $('toLive').classList.toggle('on', isLive)
@@ -364,7 +365,7 @@ function switchSymbol(nextSym) {
     history.pushState(null, '', buildUrl(view, source, interval, symbolId))
     note()
     if (view === 'live') {
-        refreshTitle(); refreshFeed(true)
+        refreshTitle(); paperDesk.onSymbolChange(); refreshFeed(true)
     } else if (view === 'lab') {
         refreshTitle(); lab.render()
     } else if (view === 'strategy') {
@@ -382,7 +383,7 @@ function switchInterval(nextTf) {
     history.pushState(null, '', buildUrl(view, source, interval, symbolId))
     renderLiveSpans(); scheduleLivePolling(); note()
     if (view === 'live') {
-        refreshTitle(); refreshFeed(true)
+        refreshTitle(); paperDesk.onSymbolChange(); refreshFeed(true)
     } else if (view === 'lab') {
         refreshTitle(); lab.render()
     } else if (view === 'strategy') {
@@ -400,7 +401,7 @@ function switchView(nextView, fromPop = false) {
     }
     if (!fromPop) history.pushState(null, '', buildUrl(view, source, interval, symbolId))
     refreshTitle()
-    if (view === 'live') { refreshFeed(); feedPlot.resize() }
+    if (view === 'live') { refreshFeed(); paperDesk.sync(); feedPlot.resize() }
     else if (view === 'lab') {
         lab.activate()
     } else if (view === 'strategy') {
@@ -429,7 +430,7 @@ window.onpopstate = () => {
     const sParam = (u.searchParams.get('sym') || 'NAS100').toUpperCase()
     if (SYM_MAP[sParam]) symbolId = sParam
     interval = tf
-    const v = u.pathname === '/nas100' ? 'live' : u.pathname === '/strategy' || u.pathname === '/forecast' ? 'strategy' : u.pathname === '/lab' ? 'lab' : 'backtest'
+    const v = (u.pathname === '/nas100' || u.pathname === '/paper') ? 'live' : u.pathname === '/strategy' || u.pathname === '/forecast' ? 'strategy' : u.pathname === '/lab' ? 'lab' : 'backtest'
     const f = v === 'live' || v === 'lab' || v === 'strategy' || u.searchParams.get('market') === 'nas100' || u.searchParams.get('sym')
         ? vestFile(interval, symbolId)
         : (u.searchParams.get('file') || DEMO)
@@ -805,9 +806,9 @@ on('openAlerts', createAlerts({
 }))
 
 on('help', () => open('Kronos 使用指南',
-    '<h3>四大工作區</h3><p><b>即時行情</b>：9 個 Vest Markets 熱門永續合約（NAS100 / SPX500 / BTC / ETH / SOL / NVDA / TSLA / AAPL / EUR/USD）與 7 種 K 線週期，內建 VWAP、VWMA、EMA 20/50、BOLL 20 與收盤倒數。<br><b>策略系統</b>：多週期市場雷達、6 大純規則量化策略回測（次根開盤成交＋盤中 ATR 止損止盈＋70/30 樣本外驗證）、策略競技場、參數優化與模擬倉桌面通知監控。<br><b>歷史回測</b>：支援自選歷史起訖時間、自訂輸入／比對長度與逐根方向勝率分析。<br><b>分析實驗室</b>：多模型基準評測、背景自動資料收集器與專屬微調設定產生器。</p>' +
+    '<h3>四大工作區</h3><p><b>即時模擬盤</b>：支援 9 個 Vest Markets 永續合約即時 K 線（VWAP / VWMA / EMA 20/50 / BOLL 20），右側直接下模擬單（市價／限價／突破條件單、1x–50x 槓桿、止盈止損、點圖取價、保本、平 50%、一鍵反手、圖表即時畫出倉位與浮動損益線，以及完整績效與淨值曲線）。<br><b>策略系統</b>：多週期市場雷達、6 大純規則量化策略回測（次根開盤成交＋盤中 ATR 止損止盈＋70/30 樣本外驗證）、策略競技場、參數優化與自動模擬倉監控。<br><b>歷史回測</b>：支援自選歷史起訖時間、自訂輸入／比對長度與逐根方向勝率分析。<br><b>分析實驗室</b>：多模型基準評測、背景自動資料收集器與專屬微調設定產生器。</p>' +
     '<h3>買點提醒</h3><p>點右上角的「提醒」設定價格或技術條件。條件出現時會跳出 Windows 通知，服務視窗需保持開啟。</p>' +
-    '<h3>快捷鍵</h3><p><code>1–7</code> 切換週期 · <code>T</code> 自選時間 · <code>R</code> 更新行情 · <code>F</code> 放大圖表。</p>'
+    '<h3>快捷鍵</h3><p><code>1–7</code> 切換週期 · <code>Shift+點擊K線</code> 快填止盈／止損價 · <code>R</code> 更新行情 · <code>F</code> 放大圖表。</p>'
 ))
 
 function option(title, hint, id, active = false) {
@@ -983,6 +984,27 @@ q('[data-line]').forEach(b => {
     b.onclick = () => { const active = b.classList.toggle('on'); b.setAttribute('aria-pressed', active); feedPlot.toggle(b.dataset.line, active) }
 })
 
+const paperDesk = createPaperDesk({
+    ticketRoot: $('paperTicket'),
+    dockRoot: $('paperDock'),
+    api, note, open, modal, esc, fmt, dt,
+    getContext: () => ({
+        symbolId, symbolName: symSpec(symbolId).name, interval, source,
+        isVest: isVestSource(source), settings, symbols: SYMBOLS
+    }),
+    getLivePrice: () => feed?.bars?.length ? Number(feed.bars.at(-1)[4]) : null,
+    setTradeLines: lines => feedPlot.setTradeLines(lines),
+    onPricePick: cb => feedPlot.onPricePick(cb),
+    armPricePick: onFlag => feedPlot.armPricePick(onFlag),
+    onSwitchSymbol: sym => { if (sym !== symbolId) switchSymbol(sym) }
+})
+on('togglePaper', () => {
+    const isOn = paperDesk.toggleVisible()
+    $('togglePaper').classList.toggle('active', isOn)
+    $('liveGrid').classList.toggle('solo', !isOn)
+    requestAnimationFrame(() => feedPlot.resize())
+})
+
 function updateCountdown() {
     if (view !== 'live' || !feed?.bars?.length) { show('countdown', false); return }
     const step = feed.step_ms || 300_000, last = feed.bars.at(-1), rem = Math.floor((last[0] + step - Date.now()) / 1000)
@@ -1031,7 +1053,7 @@ async function refreshFeed(force = false) {
         text('priceMove', prior ? priorLabel + (ch >= 0 ? '+' : '') + fmt(ch) + '%' : '')
         $('priceMove').style.color = ch >= 0 ? 'var(--cyan)' : 'var(--rose)'
         text('liveStamp', local(feed.received) + ' 更新')
-        feedPlot.update(feed); updateCountdown()
+        feedPlot.update(feed); updateCountdown(); paperDesk.onFeedUpdate()
         if (!feedOK) note('缺少足夠的已收盤行情，暫停一鍵回測。', true)
         else if ($('note').dataset.feed) note()
         $('note').dataset.feed = feedOK ? '' : 'error'
@@ -1051,11 +1073,11 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && vi
 
 async function boot() {
     renderTfBar(); renderLiveSpans(); scheduleLivePolling(); refreshTitle()
-    if (view === 'live') refreshFeed()
+    if (view === 'live') { refreshFeed(); paperDesk.sync() }
     try {
         const [status, rec] = await Promise.all([api('model-status'), api('run-history')])
         modelStatus = status
-        if (status.dashboard !== 11) {
+        if (status.dashboard !== 12) {
             note('畫面和服務版本不同，請關閉舊版 Kronos 服務視窗，再執行 start_kronos.bat。', true)
             return
         }

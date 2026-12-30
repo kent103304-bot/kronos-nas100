@@ -114,6 +114,7 @@ export function makeLive(canvas, report) {
     let price = priceFmt(2), axis = axisFmt(2);
     let n = 0, skip = 0, cursor = null, geom = null, gesture = null;
     let frame = 0, pendingTap = null;
+    let tradeLines = [], pricePickCb = null, pickMode = false;
     const listen = (event, fn) => canvas.addEventListener(event, fn, {
         signal: listeners.signal, passive: false
     });
@@ -179,6 +180,10 @@ export function makeLive(canvas, report) {
         const y = p => top + (bottom - top) * (hi - p) / (hi - lo);
         const getPrice = py => hi - (hi - lo) * (py - top) / (bottom - top);
         const vscale = (heightV - 4) / (maxV || 1);
+        geom.top = top;
+        geom.bottom = bottom;
+        geom.hi = hi;
+        geom.lo = lo;
         const snap = z => Math.round(z) + .5;
         const rect = (a, b, c, d, color) => { ctx.fillStyle = color; ctx.fillRect(a, b, c, d); };
         const line = (a, b, c, d, color) => {
@@ -348,6 +353,45 @@ export function makeLive(canvas, report) {
             rect(right + 2, Math.round(py) - 10, w - right - 5, 20, bg);
             text(value, w - 9, py, '#f3f7fc', 'right');
         };
+        // Draw paper-trading position / SL / TP / pending order overlays
+        if (tradeLines.length) {
+            const usedLeftY = [];
+            for (const tl of tradeLines) {
+                if (!Number.isFinite(tl.price)) continue;
+                const py = y(tl.price);
+                if (py < top - 4 || py > bottom + 4) continue;
+                const sy = snap(py);
+                ctx.save();
+                ctx.strokeStyle = tl.color || '#4ddfc1';
+                ctx.lineWidth = tl.width || 1.25;
+                if (tl.dash?.length) ctx.setLineDash(tl.dash);
+                ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(right, sy); ctx.stroke();
+                ctx.setLineDash([]);
+                // Right axis price badge
+                tagAt(clamp(py, 11, bottom - 11), axis.format(tl.price), tl.tagBg || tl.color || '#1f5e54');
+                // Left badge with trade label & PnL
+                if (tl.label) {
+                    let ly = clamp(py, top + 12, bottom - 12);
+                    for (const prev of usedLeftY) {
+                        if (Math.abs(ly - prev) < 20) ly = clamp(prev + (ly >= prev ? 20 : -20), top + 12, bottom - 12);
+                    }
+                    usedLeftY.push(ly);
+                    ctx.font = '600 11px "Segoe UI", "Microsoft JhengHei UI", sans-serif';
+                    const twW = Math.ceil(ctx.measureText(tl.label).width) + 14;
+                    const rx = left + 4, ry = Math.round(ly) - 10;
+                    ctx.fillStyle = tl.pillBg || '#0f1b24e8';
+                    ctx.strokeStyle = tl.color || '#4ddfc1';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath(); ctx.roundRect(rx, ry, twW, 19, 4); ctx.fill(); ctx.stroke();
+                    ctx.fillStyle = tl.pillFg || '#edf3f9';
+                    ctx.textAlign = 'left';
+                    ctx.fillText(tl.label, rx + 7, ry + 10);
+                }
+                ctx.restore();
+            }
+            ctx.font = (small ? '11px' : '12px') + ' "Segoe UI", "Microsoft JhengHei UI", sans-serif';
+            ctx.lineWidth = 1;
+        }
         ctx.setLineDash([3, 4]);
         line(0, snap(y(last.cl)), right, snap(y(last.cl)), '#94a4bd8a');
         ctx.setLineDash([]);
@@ -525,6 +569,16 @@ export function makeLive(canvas, report) {
         const tap = e.type === 'pointerup' && !gesture?.moved;
         gesture = null;
         cursor = tap ? position(e) : null;
+        if (tap && geom && cursor && cursor.x >= 0 && cursor.x < geom.right && cursor.y >= geom.top && cursor.y <= geom.bottom) {
+            if ((pickMode || e.shiftKey) && pricePickCb) {
+                const picked = geom.hi - (geom.hi - geom.lo) * (cursor.y - geom.top) / (geom.bottom - geom.top);
+                if (Number.isFinite(picked) && picked > 0) {
+                    pickMode = false;
+                    canvas.style.cursor = 'crosshair';
+                    pricePickCb(picked);
+                }
+            }
+        }
         if (tap && e.pointerType === 'touch') {
             if (pendingTap && e.timeStamp - pendingTap.when < 320 &&
                 Math.hypot(cursor.x - pendingTap.x, cursor.y - pendingTap.y) < 28) {
@@ -574,6 +628,15 @@ export function makeLive(canvas, report) {
     observer.observe(canvas);
     return {
         update, clear, reset, setRange, getBounds, resize: draw,
+        setTradeLines(lines) {
+            tradeLines = Array.isArray(lines) ? lines : [];
+            schedule();
+        },
+        onPricePick(cb) { pricePickCb = cb; },
+        armPricePick(activePick) {
+            pickMode = Boolean(activePick);
+            canvas.style.cursor = pickMode ? 'cell' : 'crosshair';
+        },
         toggle(key, on) {
             if (!Object.hasOwn(layers, key)) return;
             layers[key] = on == null ? !layers[key] : Boolean(on);

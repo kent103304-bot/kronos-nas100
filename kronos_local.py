@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ['HF_HUB_OFFLINE'] = '1'
 ROOT = Path(__file__).resolve().parent
-DASHBOARD_VERSION = 11
+DASHBOARD_VERSION = 12
 PORT = 7070
 URL = f'http://127.0.0.1:{PORT}'
 
@@ -36,6 +36,7 @@ import analytics
 import alerts
 import buy_alert
 import strategy_engine
+import paper_trader
 
 model_lock = Lock()
 app = ui.app
@@ -53,6 +54,7 @@ forecast.install(app, ui, _get_active_key)
 analytics.install(app, ui, _get_active_key)
 alerts.install(app)
 strategy_engine.install(app, ui)
+paper_trader.install(app)
 app.view_functions['forecast_page'] = lambda: redirect('/strategy')
 
 UI = ROOT / 'kronos_ui'
@@ -65,9 +67,14 @@ def dashboard():
 app.view_functions['index'] = dashboard
 
 
+@app.get('/paper')
+def paper_page():
+    return dashboard()
+
+
 @app.get('/desk/<name>')
 def desk_asset(name):
-    if name not in ('app.js', 'chart.js', 'live.js', 'lab.js', 'alerts.js', 'strategy.js', 'style.css'):
+    if name not in ('app.js', 'chart.js', 'live.js', 'lab.js', 'alerts.js', 'strategy.js', 'paper.js', 'style.css'):
         abort(404)
     return send_from_directory(UI, name, max_age=0)
 
@@ -178,7 +185,14 @@ def local_response(response):
     global active_key
     if response.status_code != 200 or request.method == 'OPTIONS':
         return response
-    if request.path == '/api/load-model':
+    if request.path == '/api/vest-bars':
+        d = response.get_json(silent=True)
+        if d and d.get('bars'):
+            try:
+                paper_trader.paper_account.on_live_bars(d)
+            except Exception:
+                pass
+    elif request.path == '/api/load-model':
         active_key = (request.get_json(silent=True) or {}).get('model_key', 'kronos-small')
     elif request.path == '/api/model-status':
         d = response.get_json()
