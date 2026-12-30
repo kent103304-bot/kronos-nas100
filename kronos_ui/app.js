@@ -1,4 +1,4 @@
-import {compare, forecastPlot} from './chart.js'
+import {compare} from './chart.js'
 import {makeLive} from './live.js'
 import {createLab} from './lab.js'
 import {createAlerts} from './alerts.js'
@@ -168,15 +168,14 @@ const initTf = IV_MAP[route.searchParams.get('tf')] ? route.searchParams.get('tf
 const initSymParam = (route.searchParams.get('sym') || 'NAS100').toUpperCase()
 let symbolId = SYM_MAP[initSymParam] ? initSymParam : 'NAS100'
 let view = route.pathname === '/nas100' ? 'live'
-    : route.pathname === '/forecast' ? 'forecast'
     : route.pathname === '/lab' ? 'lab'
-    : route.pathname === '/strategy' ? 'strategy'
+    : route.pathname === '/strategy' || route.pathname === '/forecast' ? 'strategy'
     : 'backtest'
 let interval = initTf
 let source = view !== 'backtest' || route.searchParams.get('market') === 'nas100' || route.searchParams.get('sym')
     ? vestFile(interval, symbolId)
     : (route.searchParams.get('file') || DEMO)
-let current = null, currentFc = null, runs = [], forecasts = []
+let current = null, runs = []
 let busy = false, modelStatus = null, choice = null, ready = false
 let feed = null, feedOK = false, pendingFeed = null, liveTimer = null
 let settings = {
@@ -198,10 +197,6 @@ function buildUrl(v = view, src = source, tf = interval, sym = symbolId) {
     if (v === 'live') return '/nas100' + (qs ? '?' + qs : '')
     if (v === 'lab') return '/lab' + (qs ? '?' + qs : '')
     if (v === 'strategy') return '/strategy' + (qs ? '?' + qs : '')
-    if (v === 'forecast') {
-        if (isVestSource(src)) return '/forecast' + (qs ? '?' + qs : '')
-        return '/forecast?file=' + encodeURIComponent(src)
-    }
     if (isVestSource(src)) {
         qp.set('market', 'nas100')
         return '/?' + qp.toString()
@@ -225,22 +220,6 @@ const lab = createLab({
         symbolId, symbolName: symSpec(symbolId).name, interval, source,
         isVest: isVestSource(source), settings, symbols: SYMBOLS
     }),
-    openForecastById: async id => {
-        note(); view = 'forecast'; currentFc = null
-        const hit = forecasts.find(x => x.id === id)
-        if (hit) {
-            source = hit.source
-            const parsed = parseVestSource(hit.source)
-            if (parsed) { symbolId = parsed.sym; interval = parsed.tf }
-        }
-        history.pushState(null, '', buildUrl('forecast', source, interval, symbolId))
-        refreshTitle()
-        try {
-            const data = await api('forecasts/' + encodeURIComponent(id) + '?verify=1')
-            renderForecast(data)
-            window.scrollTo(0, 0)
-        } catch (e) { note(e.message, true) }
-    },
     onBusyChange: b => { busy = b; refreshTitle() }
 })
 
@@ -259,24 +238,6 @@ function renderTfBar() {
         '<button data-tf="' + v.id + '" class="' + (v.id === interval ? 'on' : '') + '" title="切換至 ' + v.label + ' K 線">' + v.id + '</button>'
     ).join('')
     q('#tfBar button').forEach(b => { b.onclick = () => switchInterval(b.dataset.tf) })
-}
-
-function renderFcLenBar() {
-    const step = (IV_MAP[interval] || IV_MAP['5m']).step
-    const presets = [12, 24, 60, 120]
-    const isCustom = !presets.includes(settings.fc_pred_len)
-    $('fcLenBar').innerHTML = presets.map(n =>
-        '<button data-fclen="' + n + '" class="' + (settings.fc_pred_len === n ? 'on' : '') + '" title="預測未來 ' + n + ' 根（約 ' + formatDurationLabel(n, step) + '）">' + n + ' 根</button>'
-    ).join('') + '<button id="fcLenCustomBtn" class="' + (isCustom ? 'on' : '') + '">' + (isCustom ? settings.fc_pred_len + ' 根' : '自訂') + '</button>'
-    q('#fcLenBar [data-fclen]').forEach(b => {
-        b.onclick = () => {
-            if (busy) return
-            settings.fc_pred_len = +b.dataset.fclen
-            try { localStorage.setItem(prefs, JSON.stringify(settings)) } catch {}
-            renderFcLenBar(); refreshTitle()
-        }
-    })
-    on('fcLenCustomBtn', forecastConfigDialog)
 }
 
 function renderLiveSpans() {
@@ -305,7 +266,7 @@ function renderBacktestSpans(predLen, stepMs) {
 }
 
 function refreshTitle() {
-    const isLive = view === 'live', isFc = view === 'forecast', isBt = view === 'backtest', isLab = view === 'lab', isStrat = view === 'strategy'
+    const isLive = view === 'live', isBt = view === 'backtest', isLab = view === 'lab', isStrat = view === 'strategy'
     const isVest = isVestSource(source)
     const curSym = symSpec(symFromSource(source) || symbolId)
     const tfSpec = IV_MAP[interval] || IV_MAP['5m']
@@ -315,17 +276,15 @@ function refreshTitle() {
     show('tfBadge', isVest)
     if (isVest) text('tfBadge', interval)
     text('source', isVest ? 'Vest Markets · ' + curSym.api + ' · ' + tfSpec.label + ' K 線' : source === DEMO ? 'Kronos 範例資料' : '本機行情檔')
-    const pageTitle = isLive ? '即時行情' : isFc ? '行情預測' : isLab ? '分析實驗室' : isStrat ? '策略系統' : '歷史回測'
+    const pageTitle = isLive ? '即時行情' : isLab ? '分析實驗室' : isStrat ? '策略系統' : '歷史回測'
     document.title = (isVest ? curSym.name + ' ' + interval : sourceName(source)) + ' · ' + pageTitle + ' | Kronos'
 
     $('toLive').classList.toggle('on', isLive)
     $('toStrat').classList.toggle('on', isStrat)
-    $('toFc').classList.toggle('on', isFc)
     $('toBt').classList.toggle('on', isBt)
     $('toLab').classList.toggle('on', isLab)
     $('toLive').setAttribute('aria-current', isLive ? 'page' : 'false')
     $('toStrat').setAttribute('aria-current', isStrat ? 'page' : 'false')
-    $('toFc').setAttribute('aria-current', isFc ? 'page' : 'false')
     $('toBt').setAttribute('aria-current', isBt ? 'page' : 'false')
     $('toLab').setAttribute('aria-current', isLab ? 'page' : 'false')
 
@@ -333,22 +292,19 @@ function refreshTitle() {
     show('market', isLive)
     show('back', isBt && Boolean(current))
     show('empty', isBt && !current)
-    show('fcSection', isFc && Boolean(currentFc))
-    show('fcEmpty', isFc && !currentFc)
     show('labSection', isLab)
     show('strategySection', isStrat)
 
-    show('goForecastBtn', isLive)
-    show('timeRangeBtn', !isFc && !isLab && !isStrat)
+    show('goStrategyBtn', isLive)
+    show('timeRangeBtn', !isLab && !isStrat)
     show('settings', !isStrat)
-    show('fcLenGroup', isFc)
     $('run').parentElement.hidden = isLab || isStrat
     $('tfBar').parentElement.hidden = !isVest
 
-    const hasCustom = !isFc && !isLab && !isStrat && Boolean(choice && choice.source === source)
-    const customLen = !isFc && !isLab && !isStrat && (settings.lookback !== 380 || settings.pred_len !== 120)
+    const hasCustom = !isLab && !isStrat && Boolean(choice && choice.source === source)
+    const customLen = !isLab && !isStrat && (settings.lookback !== 380 || settings.pred_len !== 120)
     show('customPill', hasCustom || customLen)
-    show('tfStrip', isVest || isFc || hasCustom || customLen)
+    show('tfStrip', isVest || hasCustom || customLen)
     if (hasCustom) {
         text('customPillText', '自選區間：' + dt(choice.startTime) + ' – ' + dt(choice.endTime) + '（輸入 ' + choice.lookback + ' → 比對 ' + choice.pred_len + '）')
     } else if (customLen) {
@@ -357,26 +313,24 @@ function refreshTitle() {
     $('timeRangeBtn').classList.toggle('active', hasCustom || customLen)
     text('timeRangeText', hasCustom ? '已選區間' : '自選時間')
 
-    $('options').hidden = !isVest && !isFc
-    text('settingsText', modelName(settings.model) + ' · ' + (isLab ? device(settings.device) : (isFc ? settings.fc_samples : settings.sample_count) + '路徑'))
+    $('options').hidden = !isVest
+    text('settingsText', modelName(settings.model) + ' · ' + (isLab ? device(settings.device) : settings.sample_count + '次'))
     $('settings').title = modelName(settings.model) + ' · ' + device(settings.device)
 
     let label = '開始回測', iconName = 'play'
-    if (busy) { label = isFc ? '預測推論中…' : '處理中…'; iconName = 'refresh' }
-    else if (isFc) { label = '開始預測未來'; iconName = 'spark' }
+    if (busy) { label = '處理中…'; iconName = 'refresh' }
     else if (isLive) { label = '一鍵回測' }
     else if (hasCustom) { label = '依自選時間回測' }
     else if (isVest) { label = '更新並回測' }
     getText('run', label)
     text('emptyRun', label)
-    text('fcEmptyRun', busy ? '預測推論中…' : '開始預測未來（' + settings.fc_pred_len + ' 根 · ' + formatDurationLabel(settings.fc_pred_len, tfSpec.step) + '）')
     $('run').querySelector('i').innerHTML = svg(iconName)
     $('run').querySelector('i').classList.toggle('busy', busy)
 
-    for (const id of ['run', 'options', 'settings', 'openHistory', 'emptyRun', 'fcEmptyRun', 'fcEmptyHistory', 'pick', 'timeRangeBtn', 'emptyTimeBtn', 'goForecastBtn', 'fcVerifyBtn', 'fcRefreshVerify']) {
+    for (const id of ['run', 'options', 'settings', 'openHistory', 'emptyRun', 'pick', 'timeRangeBtn', 'emptyTimeBtn', 'goStrategyBtn']) {
         if ($(id)) $(id).disabled = busy || !ready
     }
-    q('#tfBar button, #fcLenBar button').forEach(b => {
+    q('#tfBar button').forEach(b => {
         if (b.dataset.tf) b.classList.toggle('on', b.dataset.tf === interval)
         b.disabled = busy
     })
@@ -387,10 +341,6 @@ function refreshTitle() {
         text('emptyText', isVest
             ? '目前標的為 ' + curSym.name + '（' + tfSpec.label + ' K 線），模型讀取 ' + settings.lookback + ' 根輸入並比對 ' + settings.pred_len + ' 根。可直接回測最新行情，或點「自選時間」指定歷史區間。'
             : '模型讀取 ' + settings.lookback + ' 根 K 線並與後續 ' + settings.pred_len + ' 根實際行情比對。點「自選時間」可精確挑選歷史日期區間。')
-    }
-    if (isFc && !currentFc) {
-        text('fcEmptyTitle', ready ? (isVest ? curSym.name + ' (' + interval + ') 未來走勢預測' : '本機行情未來走勢預測') : '正在讀取預測紀錄…')
-        text('fcEmptyText', '以最新已收盤的 ' + settings.fc_lookback + ' 根 ' + (isVest ? tfSpec.label + ' ' : '') + 'K 線為輸入，平行推論 ' + settings.fc_samples + ' 條路徑，預測未來 ' + settings.fc_pred_len + ' 根（約 ' + formatDurationLabel(settings.fc_pred_len, tfSpec.step) + '）走勢與信賴區間。完成後自動保存並支援事後自動驗證。')
     }
 
     const daily = interval === '1d', noSession = interval === '4h' || interval === '1d'
@@ -411,13 +361,10 @@ function switchSymbol(nextSym) {
     source = vestFile(interval, symbolId)
     choice = null
     current = null
-    currentFc = null
     history.pushState(null, '', buildUrl(view, source, interval, symbolId))
     note()
     if (view === 'live') {
         refreshTitle(); refreshFeed(true)
-    } else if (view === 'forecast') {
-        refreshTitle(); restoreForecast(source, null, true)
     } else if (view === 'lab') {
         refreshTitle(); lab.render()
     } else if (view === 'strategy') {
@@ -433,11 +380,9 @@ function switchInterval(nextTf) {
     if (isVestSource(source) || view === 'live' || view === 'lab' || view === 'strategy') source = vestFile(interval, symbolId)
     if (choice && choice.source !== source) choice = null
     history.pushState(null, '', buildUrl(view, source, interval, symbolId))
-    renderLiveSpans(); renderFcLenBar(); scheduleLivePolling(); note()
+    renderLiveSpans(); scheduleLivePolling(); note()
     if (view === 'live') {
         refreshTitle(); refreshFeed(true)
-    } else if (view === 'forecast') {
-        currentFc = null; refreshTitle(); restoreForecast(source)
     } else if (view === 'lab') {
         refreshTitle(); lab.render()
     } else if (view === 'strategy') {
@@ -454,12 +399,9 @@ function switchView(nextView, fromPop = false) {
         source = vestFile(interval, symbolId); current = null; choice = null
     }
     if (!fromPop) history.pushState(null, '', buildUrl(view, source, interval, symbolId))
-    renderFcLenBar(); refreshTitle()
+    refreshTitle()
     if (view === 'live') { refreshFeed(); feedPlot.resize() }
-    else if (view === 'forecast') {
-        if (currentFc && currentFc.source === source) fcPlot.draw()
-        else { currentFc = null; refreshTitle(); restoreForecast(source, null, true) }
-    } else if (view === 'lab') {
+    else if (view === 'lab') {
         lab.activate()
     } else if (view === 'strategy') {
         strategy.activate()
@@ -471,10 +413,9 @@ function switchView(nextView, fromPop = false) {
 
 on('toLive', e => { e.preventDefault(); if (view !== 'live') switchView('live') })
 on('toStrat', e => { e.preventDefault(); if (view !== 'strategy') switchView('strategy') })
-on('toFc', e => { e.preventDefault(); if (view !== 'forecast') switchView('forecast') })
 on('toBt', e => { e.preventDefault(); if (view !== 'backtest') switchView('backtest') })
 on('toLab', e => { e.preventDefault(); if (view !== 'lab') switchView('lab') })
-on('goForecastBtn', () => { switchView('forecast'); runForecast(true) })
+on('goStrategyBtn', () => switchView('strategy'))
 on('clearCustom', () => {
     choice = null; settings.lookback = 380; settings.pred_len = 120
     try { localStorage.setItem(prefs, JSON.stringify(settings)) } catch {}
@@ -488,16 +429,16 @@ window.onpopstate = () => {
     const sParam = (u.searchParams.get('sym') || 'NAS100').toUpperCase()
     if (SYM_MAP[sParam]) symbolId = sParam
     interval = tf
-    const v = u.pathname === '/nas100' ? 'live' : u.pathname === '/strategy' ? 'strategy' : u.pathname === '/forecast' ? 'forecast' : u.pathname === '/lab' ? 'lab' : 'backtest'
-    const f = v === 'live' || v === 'lab' || v === 'strategy' || (v === 'forecast' && !u.searchParams.get('file')) || u.searchParams.get('market') === 'nas100' || u.searchParams.get('sym')
+    const v = u.pathname === '/nas100' ? 'live' : u.pathname === '/strategy' || u.pathname === '/forecast' ? 'strategy' : u.pathname === '/lab' ? 'lab' : 'backtest'
+    const f = v === 'live' || v === 'lab' || v === 'strategy' || u.searchParams.get('market') === 'nas100' || u.searchParams.get('sym')
         ? vestFile(interval, symbolId)
         : (u.searchParams.get('file') || DEMO)
-    if (f !== source) { current = null; currentFc = null; source = f; choice = null }
-    renderLiveSpans(); renderFcLenBar(); scheduleLivePolling(); switchView(v, true)
+    if (f !== source) { current = null; source = f; choice = null }
+    renderLiveSpans(); scheduleLivePolling(); switchView(v, true)
 }
 
 function expandOff() {
-    for (const [id, btn] of [['plot', 'expand'], ['livePanel', 'liveExpand'], ['fcPlot', 'fcExpand']]) {
+    for (const [id, btn] of [['plot', 'expand'], ['livePanel', 'liveExpand']]) {
         $(id).classList.remove('large')
         $(btn).innerHTML = '<i>' + svg('expand') + '</i>'
         $(btn).title = '放大圖表（快捷鍵 F）'
@@ -513,14 +454,13 @@ function toggleExpand(panelId, btnId) {
 }
 on('expand', () => toggleExpand('plot', 'expand'))
 on('liveExpand', () => toggleExpand('livePanel', 'liveExpand'))
-on('fcExpand', () => toggleExpand('fcPlot', 'fcExpand'))
 
 document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && !modal.open) { expandOff(); return }
     if (modal.open || e.ctrlKey || e.metaKey || e.altKey) return
     const tag = document.activeElement?.tagName
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
-    if (e.key >= '1' && e.key <= '7' && (view === 'live' || view === 'lab' || isVestSource(source))) {
+    if (e.key >= '1' && e.key <= '7' && (view === 'live' || view === 'lab' || view === 'strategy' || isVestSource(source))) {
         const iv = INTERVALS[Number(e.key) - 1]
         if (iv) { e.preventDefault(); switchInterval(iv.id) }
     } else if ((e.key === 'r' || e.key === 'R') && view === 'live') {
@@ -528,12 +468,10 @@ document.addEventListener('keydown', e => {
     } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault()
         if (view === 'live') toggleExpand('livePanel', 'liveExpand')
-        else if (view === 'forecast' && currentFc) toggleExpand('fcPlot', 'fcExpand')
         else if (view === 'backtest' && current) toggleExpand('plot', 'expand')
-    } else if ((e.key === 't' || e.key === 'T') && ready && !busy && view !== 'lab') {
+    } else if ((e.key === 't' || e.key === 'T') && ready && !busy && view !== 'lab' && view !== 'strategy') {
         e.preventDefault()
-        if (view === 'forecast') forecastConfigDialog()
-        else timeRangeDialog(false)
+        timeRangeDialog(false)
     }
 })
 
@@ -668,203 +606,6 @@ on('save', () => {
     link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
 })
 
-// ==================== Future Forecast Chart, Summary & Verification ====================
-let fcPage = 0
-function fcReport({row, k, m, fullHist, showBand, showActual, mode, from, to, hover}) {
-    if (!currentFc || !row) return
-    const d = decForSource(currentFc.source), anchor = currentFc.anchor.close
-    text('fcAnchorVal', fmt(anchor, d))
-    text('fcPredVal', row.pred ? fmt(row.pred.close, d) : fmt(row.hist?.close, d))
-    text('fcBandVal', row.pred ? fmt(row.pred.band_low, d) + '–' + fmt(row.pred.band_high, d) : '—')
-    $('fcBandKey').setAttribute('aria-pressed', showBand)
-    const hasVerified = (currentFc.verification?.matched || 0) > 0
-    show('fcActualKey', hasVerified)
-    if (hasVerified) {
-        $('fcActualKey').setAttribute('aria-pressed', showActual)
-        text('fcActualVal', row.actual ? fmt(row.actual.close, d) : '尚未收盤')
-    }
-    if (row.pred) {
-        const ch = row.pred.close - anchor, pct = anchor ? ch / anchor * 100 : 0
-        text('fcDelta', '相對基準 ' + (ch >= 0 ? '+' : '') + fmt(ch, d) + '（' + (pct >= 0 ? '+' : '') + fmt(pct, 2) + '%）')
-    } else text('fcDelta', '歷史輸入')
-    text('fcPointAt', (hover ? '' : '末筆 ') + dt(row.t))
-    text('fcPeriod', dt(from) + ' – ' + dt(to))
-    $('fcFullHist').setAttribute('aria-pressed', fullHist)
-    q('#fcStyleSelect button').forEach(b => b.classList.toggle('on', b.dataset.view === mode))
-    text('fcPlotInfo', '讀取 ' + k + ' 根輸入 → 預測未來 ' + m + ' 根 · ' + (currentFc.params?.sample_count || 1) + ' 條路徑')
-}
-
-const fcPlot = forecastPlot($('forecastCanvas'), $('fcTooltip'), fcReport)
-on('fcBandKey', () => fcPlot.toggle('band'))
-on('fcActualKey', () => fcPlot.toggle('actual'))
-on('fcFullHist', () => {
-    $('fcCustomSpan').classList.remove('on')
-    fcPlot.setFullHist($('fcFullHist').getAttribute('aria-pressed') !== 'true')
-})
-q('#fcStyleSelect button').forEach(b => { b.onclick = () => fcPlot.mode(b.dataset.view) })
-
-function fcSummaryTab(v) {
-    show('fcSummary', v); show('fcTableArea', !v)
-    $('fcOverview').classList.toggle('on', v); $('fcDetails').classList.toggle('on', !v)
-    if (!v) drawFcRows()
-}
-on('fcOverview', () => fcSummaryTab(true)); on('fcDetails', () => fcSummaryTab(false))
-
-// The direction call is shown only when past forecasts beat "price stays the same".
-function updateFcTrackUI(rec) {
-    const s = rec.summary, t = rec.track_record || {count: 0, min_count: 20, verdict: 'insufficient'}, n = t.count
-    const sigEl = $('fcSignal')
-    if (!t.signal_reliable) { sigEl.textContent = '無可靠訊號'; sigEl.className = 'sig-flat' }
-    else if (s.signal === 'bullish') { sigEl.textContent = '偏多 ▲'; sigEl.className = 'sig-bull' }
-    else if (s.signal === 'bearish') { sigEl.textContent = '偏空 ▼'; sigEl.className = 'sig-bear' }
-    else { sigEl.textContent = '震盪盤整 ▬'; sigEl.className = 'sig-flat' }
-    text('fcPaths', t.signal_reliable ? s.bull_samples + '/' + s.total_samples + ' 條路徑收漲' : t.verdict === 'insufficient' ? '過去紀錄不足' : '過去表現未達標')
-
-    text('fcTrackErr', n ? fmt(t.mape, 2) + '%' : '—'); text('fcTrackCount', n + ' 段不重疊')
-    text('fcTrackNaive', n ? fmt(t.naive_mape, 2) + '%' : '—'); text('fcTrackWins', n ? '模型較準 ' + t.wins + '/' + n + ' 次' : '')
-    text('fcTrackDir', n ? fmt(t.trend_hits / n * 100, 0) + '%' : '—'); text('fcTrackDirSub', n ? t.trend_hits + '/' + n + ' 次' : '')
-    const noteEl = $('fcTrackNote')
-    noteEl.className = t.signal_reliable ? 'good' : ''
-    if (t.verdict === 'insufficient') noteEl.textContent = '相同模型、週期與輸入根數只有 ' + n + ' 段不重疊且已走完的預測，累積到 ' + t.min_count + ' 段才會評估並顯示多空訊號。'
-    else if (t.signal_reliable) noteEl.textContent = '過去誤差與方向命中都明顯優於簡單猜測，不太像是運氣。過去表現不代表未來結果。'
-    else if (t.mape >= t.naive_mape) noteEl.textContent = '過去誤差沒有低於「價格不變」，因此不顯示多空訊號，請勿以此預測作為交易依據。'
-    else noteEl.textContent = '過去誤差低於「價格不變」，但差距或方向命中還無法排除是運氣，因此不顯示多空訊號。'
-}
-
-function updateFcVerificationUI(rec) {
-    updateFcTrackUI(rec)
-    const ver = rec.verification || {status: 'pending', matched: 0, total: rec.forecast_data.length, metrics: null}
-    const d = decForSource(rec.source), unit = unitForSource(rec.source), badge = $('fcVerifyBadge')
-    if (!ver.matched || !ver.metrics) {
-        text('fcVerifyVal', '待驗證'); text('fcVerifySub', '0/' + ver.total + ' 根已收盤'); show('fcVerifyBadge', false)
-    } else {
-        const vm = ver.metrics
-        text('fcVerifyVal', 'MAE ' + fmt(vm.mae, d))
-        text('fcVerifySub', (unit ? unit + ' · ' : '') + (vm.naive_mae != null ? '價格不變為 ' + fmt(vm.naive_mae, d) + ' · ' : '') + '已驗證 ' + ver.matched + '/' + ver.total + ' 根 · 帶內 ' + fmt(vm.in_band_pct, 0) + '%')
-        show('fcVerifyBadge', true)
-        badge.className = 'trendbadge' + (vm.trend_hit === false ? ' miss' : '')
-        badge.textContent = (ver.status === 'complete' ? '驗證完成' : '即時驗證中 ' + ver.matched + '/' + ver.total) +
-            (vm.trend_hit != null ? (vm.trend_hit ? ' · 方向命中 ✓' : ' · 方向相反 ✕') : '') +
-            ' · 帶內命中 ' + fmt(vm.in_band_pct, 1) + '%'
-    }
-}
-
-function renderForecast(rec) {
-    currentFc = rec; source = rec.source
-    const parsed = parseVestSource(rec.source)
-    if (parsed) { symbolId = parsed.sym; interval = parsed.tf }
-    view = 'forecast'
-
-    const s = rec.summary, f = rec.forecast_data, d = decForSource(rec.source), unit = unitForSource(rec.source)
-    text('fcRowCount', f.length)
-    text('fcTarget', fmt(s.target_close, d))
-    text('fcTargetPct', (s.change_pct >= 0 ? '+' : '') + fmt(s.change_pct, 2) + '%（' + (s.change >= 0 ? '+' : '') + fmt(s.change, d) + (unit ? ' ' + unit : '') + '）')
-    text('fcPeak', fmt(s.peak_high, d)); text('fcPeakTime', dt(s.peak_time))
-    text('fcTrough', fmt(s.trough_low, d)); text('fcTroughTime', dt(s.trough_time))
-    text('fcBandRange', fmt(s.final_band_low, d) + ' – ' + fmt(s.final_band_high, d))
-    text('fcBandWidth', '寬度 ' + fmt(s.band_width_pct, 2) + '%')
-    updateFcVerificationUI(rec)
-
-    const spanTxt = formatDurationLabel(f.length, rec.step_ms || 300_000)
-    const dirWord = s.change >= 0 ? '上漲' : '下跌'
-    text('fcSentence', '以 ' + dt(rec.anchor.timestamp) + ' 收盤價 ' + fmt(s.anchor_close, d) + ' 為基準，模型推估未來 ' + spanTxt + '（' + f.length + ' 根）期末目標約 ' + fmt(s.target_close, d) + '（預期' + dirWord + ' ' + fmt(Math.abs(s.change_pct), 2) + '%），高點上看 ' + fmt(s.peak_high, d) + '、低點下探 ' + fmt(s.trough_low, d) + '。僅供研究參考，不構成投資建議。')
-
-    const tfLabel = parsed ? ' · ' + IV_MAP[parsed.tf].label + ' K 線' : ''
-    text('fcRunInfo', rec.created.slice(0, 4) + '/' + dt(rec.created) + ' 產生 · ' + modelName(rec.model) + tfLabel + ' · ' + rec.params.sample_count + ' 條路徑 · ' + (parsed ? '台灣時間' : '檔案時間'))
-
-    fcPage = 0; $('fcCustomSpan').classList.remove('on')
-    renderFcLenBar(); refreshTitle(); fcSummaryTab(true); fcPlot.set(rec)
-}
-
-function drawFcRows() {
-    if (!currentFc) return
-    const f = currentFc.forecast_data, actuals = currentFc.verification?.actual_data || []
-    const anchor = currentFc.anchor.close, d = decForSource(currentFc.source)
-    $('fcRows').replaceChildren()
-    for (let i = fcPage * 10; i < Math.min(f.length, fcPage * 10 + 10); i++) {
-        const bar = f[i], act = actuals[i], tr = $('fcRows').insertRow(), b = document.createElement('button')
-        b.textContent = dt(bar.timestamp); b.onclick = () => { fcPlot.focus(i); $('fcPlot').scrollIntoView({block: 'nearest'}) }
-        tr.insertCell().append(b)
-        const chPct = anchor ? (bar.close - anchor) / anchor * 100 : 0
-        for (const str of [fmt(bar.open, d), fmt(bar.high, d), fmt(bar.low, d), fmt(bar.close, d), fmt(bar.band_low, d) + ' – ' + fmt(bar.band_high, d), (chPct >= 0 ? '+' : '') + fmt(chPct, 2) + '%']) {
-            tr.insertCell().textContent = str
-        }
-        const verCell = tr.insertCell()
-        if (act) {
-            const err = Math.abs(bar.close - act.close), inBand = act.close >= bar.band_low && act.close <= bar.band_high
-            verCell.textContent = fmt(act.close, d) + ' (' + (inBand ? '帶內 ✓' : '差 ' + fmt(err, d)) + ')'
-            verCell.className = inBand ? 'hit' : 'miss'
-        } else { verCell.textContent = '待開盤'; verCell.style.color = 'var(--muted)' }
-    }
-    text('fcPage', (fcPage + 1) + ' / ' + Math.ceil(f.length / 10))
-    $('fcPrev').disabled = fcPage === 0; $('fcNext').disabled = (fcPage + 1) * 10 >= f.length
-}
-on('fcPrev', () => { fcPage--; drawFcRows() }); on('fcNext', () => { fcPage++; drawFcRows() })
-
-on('fcSave', () => {
-    if (!currentFc) return
-    const f = currentFc.forecast_data, actuals = currentFc.verification?.actual_data || [], anchor = currentFc.anchor.close
-    const lines = ['時間,預測開盤,預測最高,預測最低,預測收盤,信賴下界,信賴上界,預期漲跌幅%,實際收盤,實際誤差,帶內命中']
-    f.forEach((bar, i) => {
-        const act = actuals[i], pct = anchor ? (bar.close - anchor) / anchor * 100 : 0
-        lines.push([bar.timestamp.replace('T', ' '), bar.open, bar.high, bar.low, bar.close, bar.band_low, bar.band_high, pct.toFixed(4), act ? act.close : '', act ? Math.abs(bar.close - act.close) : '', act ? (act.close >= bar.band_low && act.close <= bar.band_high ? 'Y' : 'N') : ''].join(','))
-    })
-    const url = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\r\n')], {type: 'text/csv;charset=utf-8'}))
-    const link = document.createElement('a')
-    link.href = url; link.download = sourceName(currentFc.source) + (currentFc.interval ? '_' + currentFc.interval : '') + '_未來預測_' + currentFc.created.slice(0, 19).replaceAll(':', '-') + '.csv'
-    link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
-})
-
-async function verifyCurrentForecast() {
-    if (!currentFc || busy) return
-    try {
-        note('正在抓取最新已收盤行情對照驗證…')
-        const updated = await api('forecasts/' + encodeURIComponent(currentFc.id) + '?verify=1')
-        currentFc = updated; updateFcVerificationUI(updated); fcPlot.updateVerification(updated.verification)
-        if (!$('fcTableArea').hidden) drawFcRows()
-        const m = updated.verification?.matched || 0
-        note(m > 0 ? '已完成驗證：共對照 ' + m + ' / ' + updated.forecast_data.length + ' 根已收盤真實 K 線。' : '此預測區間的 K 線尚未收盤，稍後收盤後再點更新即可對照。', m === 0)
-        if (m > 0) setTimeout(() => { if ($('note').textContent.includes('已完成驗證')) note() }, 4500)
-    } catch (e) { note(e.message, true) }
-}
-on('fcVerifyBtn', verifyCurrentForecast); on('fcRefreshVerify', verifyCurrentForecast)
-
-on('fcConfigInfo', () => {
-    if (!currentFc) return
-    const r = currentFc, p = r.params, ver = r.verification, d = decForSource(r.source)
-    const tf = r.interval && IV_MAP[r.interval] ? '（' + IV_MAP[r.interval].label + ' K 線）' : ''
-    let verHtml = '<p>尚未有已收盤的未來 K 線可對照。</p>'
-    if (ver?.metrics) {
-        const vm = ver.metrics
-        verHtml = '<p>已驗證 ' + ver.matched + ' / ' + ver.total + ' 根（截至 ' + dt(vm.verified_until) + '）<br>平均誤差 ' + fmt(vm.mae, d) + ' · 誤差率 ' + fmt(vm.mape, 2) + '% · 帶內命中 ' + fmt(vm.in_band_pct, 1) + '%' + (vm.dir_acc != null ? ' · 逐根方向勝率 ' + fmt(vm.dir_acc, 1) + '%' : '') + '</p>'
-    }
-    open('本次未來預測參數',
-        '<p>' + esc(r.source) + tf + '<br>' + esc(r.created.replace('T', ' ')) + ' 產生</p>' +
-        '<h3>模型與路徑取樣</h3><p>' + modelName(r.model) + ' · ' + device(r.device) + '<br>平行取樣 ' + p.sample_count + ' 條路徑 · 溫度 ' + p.temperature + ' · Top-p ' + p.top_p + '</p>' +
-        '<h3>輸入與未來預測範圍</h3><p>輸入最新 ' + p.lookback + ' 根（基準收盤 ' + fmt(r.anchor.close, d) + '）<br>預測未來 ' + p.pred_len + ' 根：' + dt(r.from_time) + ' – ' + dt(r.to_time) + '</p>' +
-        '<h3>事後驗證統計</h3>' + verHtml
-    )
-})
-
-function forecastConfigDialog() {
-    const ctx = maxContextFor(settings.model), maxPred = Math.min(240, ctx)
-    open('未來預測參數',
-        '<div class="formrow"><label for="fcLb">輸入歷史根數（Lookback）<small>預設 100 根，模型上限 ' + ctx + ' 根。NAS100 測試中，輸入越長誤差越大。</small></label><input type="number" id="fcLb" min="20" max="' + ctx + '" value="' + Math.min(settings.fc_lookback, ctx) + '"></div>' +
-        '<div class="formrow"><label for="fcPl">未來預測根數<small>建議 12 至 ' + maxPred + ' 根</small></label><input type="number" id="fcPl" min="6" max="' + maxPred + '" value="' + Math.min(settings.fc_pred_len, maxPred) + '"></div>' +
-        '<div class="formrow"><label for="fcSam">平行取樣路徑數<small>決定信賴區間帶與多空共識</small></label><select id="fcSam">' + [1, 3, 5, 7, 10].map(n => '<option value="' + n + '"' + (settings.fc_samples === n ? ' selected' : '') + '>' + n + ' 條路徑</option>').join('') + '</select></div>' +
-        '<div class="buttons"><button id="fcCfgOnly" class="border">僅儲存</button><button id="fcCfgRun" class="primary">套用並預測未來</button></div>'
-    )
-    function saveCfg(andRun) {
-        settings.fc_lookback = Math.max(20, Math.min(ctx, Math.round(Number($('fcLb').value) || 100)))
-        settings.fc_pred_len = Math.max(6, Math.min(maxPred, Math.round(Number($('fcPl').value) || 60)))
-        settings.fc_samples = Number($('fcSam').value) || 5
-        try { localStorage.setItem(prefs, JSON.stringify(settings)) } catch {}
-        modal.close(); renderFcLenBar(); refreshTitle()
-        if (andRun) runForecast(true)
-    }
-    on('fcCfgOnly', () => saveCfg(false)); on('fcCfgRun', () => saveCfg(true))
-}
-
 async function ensureModel() {
     const status = await api('model-status')
     if (!status.loaded || status.model_key !== settings.model || status.current_model.device.split(':')[0] !== settings.device) {
@@ -873,53 +614,12 @@ async function ensureModel() {
     }
 }
 
-async function runForecast(fresh = true) {
-    if (busy || !ready) return
-    busy = true; ++seq; refreshTitle(); window.scrollTo(0, 0)
-    const isVest = isVestSource(source), tfSpec = IV_MAP[interval] || IV_MAP['5m']
-    try {
-        await ensureModel()
-        const ctx = maxContextFor(settings.model), lb = Math.min(settings.fc_lookback, ctx), pl = Math.min(settings.fc_pred_len, Math.min(240, ctx))
-        const body = {
-            lookback: lb, pred_len: pl, temperature: settings.temperature, top_p: settings.top_p,
-            sample_count: settings.fc_samples, expected_model: settings.model, expected_device: settings.device, fresh
-        }
-        if (isVest) {
-            body.symbol = symbolId; body.interval = interval
-            note(modelName(settings.model) + ' 正在更新 ' + symSpec(symbolId).name + ' (' + tfSpec.label + ') 並推論未來 ' + pl + ' 根（' + settings.fc_samples + ' 條路徑）…')
-        } else {
-            const file = (await api('data-files')).find(f => f.name === source)
-            if (!file) throw Error('找不到本機行情檔案。')
-            body.file_path = file.path
-            note(modelName(settings.model) + ' 正在推論 ' + source + ' 未來 ' + pl + ' 根（' + settings.fc_samples + ' 條路徑）…')
-        }
-        const rec = await api('forecast', body)
-        history.pushState(null, '', buildUrl('forecast', rec.source, rec.interval || interval, rec.symbol_id || symbolId))
-        note(); expandOff(); renderForecast(rec)
-        try { forecasts = (await api('forecasts')).forecasts } catch {}
-    } catch (e) {
-        note(e.message + (currentFc && view === 'forecast' ? ' 畫面保留上一次預測。' : ''), true)
-    } finally { busy = false; refreshTitle() }
-}
-
-async function restoreForecast(file, id, verify = false) {
-    const ticket = ++seq
-    try {
-        const item = id ? forecasts.find(x => x.id === id) : forecasts.find(x => x.source === file)
-        if (!item) { refreshTitle(); return }
-        const data = await api('forecasts/' + encodeURIComponent(item.id) + (verify ? '?verify=1' : ''))
-        if (ticket !== seq || busy || view !== 'forecast') return
-        renderForecast(data)
-    } catch (e) { if (ticket === seq) note(e.message, true) }
-}
-
 // ==================== Settings, Time Range, Custom Spans, History, Picker ====================
 function settingDialog() {
     open('模型與取樣設定',
         '<div class="formrow"><label for="model">模型<small>Mini 上下文 2048；Small / Base 上下文 512</small></label><select id="model"><option value="kronos-mini">Kronos-mini</option><option value="kronos-small">Kronos-small</option><option value="kronos-base">Kronos-base</option></select></div>' +
         '<div class="formrow"><label for="device">運算裝置</label><select id="device"><option value="cuda" ' + (modelStatus?.gpu ? '' : 'disabled') + '>NVIDIA 顯示卡</option><option value="cpu">處理器</option></select></div>' +
         '<div class="formrow"><label for="sample_count">回測取樣次數</label><select id="sample_count">' + [1, 2, 3, 4, 5].map(i => '<option value="' + i + '">' + i + ' 次</option>').join('') + '</select></div>' +
-        '<div class="formrow"><label for="fc_samples">未來預測路徑數</label><select id="fc_samples">' + [1, 3, 5, 7, 10].map(i => '<option value="' + i + '">' + i + ' 條路徑</option>').join('') + '</select></div>' +
         '<details><summary>進階取樣參數</summary>' +
         [['temperature', '取樣溫度', 2, '數值越高，每次預測的變化越大。'], ['top_p', '累積機率門檻（Top-p）', 1, '數值越高，取樣時考慮的候選結果越多。']].map(([id, name, max, h]) =>
             '<div class="advanced"><label class="between" for="' + id + '">' + name + '<output id="' + id + 'Val"></output></label><input type="range" min=".1" max="' + max + '" step=".1" id="' + id + '"><small>' + h + '</small></div>'
@@ -931,14 +631,13 @@ function settingDialog() {
     }
     fill(settings)
     for (const k of ['temperature', 'top_p']) $(k).oninput = () => text(k + 'Val', Number($(k).value).toFixed(1))
-    on('defaults', () => fill({model: 'kronos-small', device: modelStatus?.gpu ? 'cuda' : 'cpu', temperature: 1, top_p: .9, sample_count: 3, fc_samples: 5}))
+    on('defaults', () => fill({model: 'kronos-small', device: modelStatus?.gpu ? 'cuda' : 'cpu', temperature: 1, top_p: .9, sample_count: 3}))
     on('apply', () => {
-        for (const k of ['model', 'device', 'sample_count', 'fc_samples', 'temperature', 'top_p']) {
+        for (const k of ['model', 'device', 'sample_count', 'temperature', 'top_p']) {
             settings[k] = ['device', 'model'].includes(k) ? $(k).value : Number($(k).value)
         }
         const ctx = maxContextFor(settings.model)
         if (settings.lookback > ctx) settings.lookback = ctx
-        if (settings.fc_lookback > ctx) settings.fc_lookback = ctx
         try { localStorage.setItem(prefs, JSON.stringify(settings)) } catch {}
         modal.close(); refreshTitle()
         if (view === 'lab') lab.render()
@@ -1037,14 +736,14 @@ async function timeRangeDialog(autoSync = false) {
 on('timeRangeBtn', () => timeRangeDialog(false)); on('emptyTimeBtn', () => timeRangeDialog(false))
 
 function customSpanDialog(target) {
-    const isLiveChart = target === 'live', isFcChart = target === 'forecast'
-    const ctrl = isLiveChart ? feedPlot : isFcChart ? fcPlot : plot
+    const isLiveChart = target === 'live'
+    const ctrl = isLiveChart ? feedPlot : plot
     const bounds = ctrl.getBounds(); if (!bounds) return
     const toVal = ms => isLiveChart ? toLocalInput(ms) : toLocalInput(new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16))
     const parseVal = str => isLiveChart ? parseTwInput(str) : parseFileInput(str)
     const minStr = toVal(bounds.minTime), maxStr = toVal(bounds.maxTime), fromStr = toVal(bounds.viewFrom), toStr = toVal(bounds.viewTo)
-    const titleMap = {live: '自訂即時圖表顯示區間', forecast: '自訂預測圖表顯示區間', backtest: '自訂回測圖表顯示區間'}
-    const btnIdMap = {live: 'liveCustomSpan', forecast: 'fcCustomSpan', backtest: 'btCustomSpan'}
+    const titleMap = {live: '自訂即時圖表顯示區間', backtest: '自訂回測圖表顯示區間'}
+    const btnIdMap = {live: 'liveCustomSpan', backtest: 'btCustomSpan'}
     open(titleMap[target],
         '<small>可用時間範圍：' + esc(minStr.replace('T', ' ')) + ' 至 ' + esc(maxStr.replace('T', ' ')) + '</small>' +
         '<div class="daterow" style="margin-top:14px"><label>顯示起點<input type="datetime-local" id="spanFrom" min="' + minStr + '" max="' + maxStr + '" value="' + fromStr + '"></label><label>顯示終點<input type="datetime-local" id="spanTo" min="' + minStr + '" max="' + maxStr + '" value="' + toStr + '"></label></div>' +
@@ -1058,7 +757,7 @@ function customSpanDialog(target) {
     on('jumpAll', () => { $('spanFrom').value = minStr; $('spanTo').value = maxStr })
     on('spanReset', () => {
         modal.close(); $(btnIdMap[target]).classList.remove('on')
-        if (isLiveChart) feedPlot.reset(); else if (isFcChart) fcPlot.setFullHist(false); else plot.range(current?.actual_data?.length || 120, false)
+        if (isLiveChart) feedPlot.reset(); else plot.range(current?.actual_data?.length || 120, false)
     })
     on('spanApply', () => {
         const f = parseVal($('spanFrom').value), t = parseVal($('spanTo').value)
@@ -1068,7 +767,6 @@ function customSpanDialog(target) {
 }
 on('liveCustomSpan', () => customSpanDialog('live'))
 on('btCustomSpan', () => customSpanDialog('backtest'))
-on('fcCustomSpan', () => customSpanDialog('forecast'))
 
 on('configInfo', () => {
     const m = current.meta, parsed = parseVestSource(m.source)
@@ -1107,9 +805,9 @@ on('openAlerts', createAlerts({
 }))
 
 on('help', () => open('Kronos 使用指南',
-    '<h3>四大工作區</h3><p><b>即時行情</b>：9 個 Vest Markets 熱門永續合約（NAS100 / SPX500 / BTC / ETH / SOL / NVDA / TSLA / AAPL / EUR/USD）與 7 種 K 線週期，內建 VWAP、VWMA、EMA 20/50、BOLL 20 與收盤倒數。<br><b>行情預測</b>：以最新已收盤 K 線平行推論多條路徑，產出未來走勢與信賴區間帶，並自動存檔支援事後真實驗證。<br><b>歷史回測</b>：支援自選歷史起訖時間、自訂輸入／比對長度與逐根方向勝率分析。<br><b>分析實驗室</b>：整合實戰戰績表、模擬策略損益回測（資金曲線）、多模型基準評測、背景自動資料收集器與專屬微調設定產生器。</p>' +
-    '<h3>買點提醒</h3><p>點右上角的「提醒」設定價格或技術條件。條件出現時會跳出 Windows 通知，Kronos 服務視窗需保持開啟。</p>' +
-    '<h3>快捷鍵</h3><p><code>1–7</code> 切換週期 · <code>T</code> 自選時間／預測參數 · <code>R</code> 更新行情 · <code>F</code> 放大圖表。</p>'
+    '<h3>四大工作區</h3><p><b>即時行情</b>：9 個 Vest Markets 熱門永續合約（NAS100 / SPX500 / BTC / ETH / SOL / NVDA / TSLA / AAPL / EUR/USD）與 7 種 K 線週期，內建 VWAP、VWMA、EMA 20/50、BOLL 20 與收盤倒數。<br><b>策略系統</b>：多週期市場雷達、6 大純規則量化策略回測（次根開盤成交＋盤中 ATR 止損止盈＋70/30 樣本外驗證）、策略競技場、參數優化與模擬倉桌面通知監控。<br><b>歷史回測</b>：支援自選歷史起訖時間、自訂輸入／比對長度與逐根方向勝率分析。<br><b>分析實驗室</b>：多模型基準評測、背景自動資料收集器與專屬微調設定產生器。</p>' +
+    '<h3>買點提醒</h3><p>點右上角的「提醒」設定價格或技術條件。條件出現時會跳出 Windows 通知，服務視窗需保持開啟。</p>' +
+    '<h3>快捷鍵</h3><p><code>1–7</code> 切換週期 · <code>T</code> 自選時間 · <code>R</code> 更新行情 · <code>F</code> 放大圖表。</p>'
 ))
 
 function option(title, hint, id, active = false) {
@@ -1128,74 +826,39 @@ async function restore(file, id) {
     } catch (e) { if (ticket === seq) note(e.message, true) }
 }
 
-async function openHistoryDialog(defaultTab = view === 'forecast' ? 'forecast' : 'backtest') {
-    let tab = defaultTab
-    open('預測與回測紀錄', '<p>正在讀取本機紀錄…</p>')
+async function openHistoryDialog() {
+    open('歷史回測紀錄', '<p>正在讀取本機紀錄…</p>')
     try {
-        const [fcRes, btRes] = await Promise.all([api('forecasts'), api('run-history')])
-        forecasts = fcRes.forecasts || []; runs = btRes.runs || []
-        if (!modal.open || $('dt').textContent !== '預測與回測紀錄') return
-        function drawTab() {
-            const listHtml = tab === 'forecast'
-                ? (forecasts.length ? '<small>最近 ' + forecasts.length + ' 筆未來行情預測，點擊載入並自動對照最新真實行情。</small>' + forecasts.map((r, i) => {
-                    const p = parseVestSource(r.source), tf = r.interval || p?.tf, s = r.summary || {}
-                    const sigTxt = !r.signal_reliable ? '預期' : s.signal === 'bullish' ? '偏多 ▲' : s.signal === 'bearish' ? '偏空 ▼' : '盤整'
-                    const pctTxt = s.change_pct != null ? (s.change_pct >= 0 ? '+' : '') + fmt(s.change_pct, 2) + '%' : ''
-                    const verTxt = r.verified_matched > 0 ? ' · 已驗證 ' + r.verified_matched + '/' + r.verified_total + ' (帶內 ' + fmt(r.verified_in_band, 0) + '%)' : ' · 待驗證'
-                    return option(dt(r.created) + r.created.slice(16, 19) + ' · ' + sourceName(r.source) + (tf ? ' (' + tf + ')' : '') + ' · ' + sigTxt + ' ' + pctTxt, modelName(r.model) + ' · ' + r.lookback + '→未來 ' + r.pred_len + ' 根 (' + r.sample_count + '路徑)' + verTxt, 'fcPast' + i, currentFc?.id === r.id)
-                }).join('') : '<p>尚無未來行情預測紀錄。</p>')
-                : (runs.length ? '<small>最近 ' + runs.length + ' 筆歷史回測，依執行時間排列。</small>' + runs.map((r, i) => {
-                    const p = parseVestSource(r.source), tf = r.interval || p?.tf
-                    const dirStr = r.dir_acc != null ? ' · 方向 ' + fmt(r.dir_acc, 1) + '%' : ''
-                    return option(dt(r.created) + r.created.slice(16, 19) + ' · ' + sourceName(r.source) + (tf ? ' (' + tf + ')' : ''), modelName(r.model) + ' · ' + r.lookback + '→' + r.pred_len + ' · MAE ' + fmt(r.mae, decForSource(r.source)) + dirStr, 'past' + i, current?.meta.id === r.id)
-                }).join('') : '<p>尚無歷史回測紀錄。</p>')
-            $('content').innerHTML = '<div class="histtabs"><button id="tabFc" class="' + (tab === 'forecast' ? 'on' : '') + '">未來預測紀錄 (' + forecasts.length + ')</button><button id="tabBt" class="' + (tab === 'backtest' ? 'on' : '') + '">歷史回測紀錄 (' + runs.length + ')</button></div>' + listHtml
-            on('tabFc', () => { tab = 'forecast'; drawTab() }); on('tabBt', () => { tab = 'backtest'; drawTab() })
-            if (tab === 'forecast') {
-                forecasts.forEach((r, i) => on('fcPast' + i, async () => {
-                    modal.close(); note(); view = 'forecast'; source = r.source
-                    const p = parseVestSource(r.source); if (p) { symbolId = p.sym; interval = p.tf }
-                    currentFc = null; history.pushState(null, '', buildUrl('forecast', source, interval, symbolId))
-                    refreshTitle(); await restoreForecast(source, r.id, true); window.scrollTo(0, 0)
-                }))
-            } else {
-                runs.forEach((r, i) => on('past' + i, async () => {
-                    modal.close(); note(); view = 'backtest'; source = r.source
-                    const p = parseVestSource(r.source); if (p) { symbolId = p.sym; interval = p.tf }
-                    choice = null; current = null; history.pushState(null, '', buildUrl('backtest', source, interval, symbolId))
-                    refreshTitle(); await restore(source, r.id); window.scrollTo(0, 0)
-                }))
-            }
-        }
-        drawTab()
+        runs = (await api('run-history')).runs || []
+        if (!modal.open || $('dt').textContent !== '歷史回測紀錄') return
+        $('content').innerHTML = runs.length
+            ? '<small>最近 ' + runs.length + ' 筆歷史回測，依執行時間排列。</small>' + runs.map((r, i) => {
+                const p = parseVestSource(r.source), tf = r.interval || p?.tf
+                const dirStr = r.dir_acc != null ? ' · 方向 ' + fmt(r.dir_acc, 1) + '%' : ''
+                return option(dt(r.created) + r.created.slice(16, 19) + ' · ' + sourceName(r.source) + (tf ? ' (' + tf + ')' : ''), modelName(r.model) + ' · ' + r.lookback + '→' + r.pred_len + ' · MAE ' + fmt(r.mae, decForSource(r.source)) + dirStr, 'past' + i, current?.meta.id === r.id)
+            }).join('')
+            : '<p>尚無歷史回測紀錄。</p>'
+        runs.forEach((r, i) => on('past' + i, async () => {
+            modal.close(); note(); view = 'backtest'; source = r.source
+            const p = parseVestSource(r.source); if (p) { symbolId = p.sym; interval = p.tf }
+            choice = null; current = null; history.pushState(null, '', buildUrl('backtest', source, interval, symbolId))
+            refreshTitle(); await restore(source, r.id); window.scrollTo(0, 0)
+        }))
     } catch (e) { text('content', e.message) }
 }
-on('openHistory', () => openHistoryDialog()); on('fcOpenList', () => openHistoryDialog('forecast')); on('fcEmptyHistory', () => openHistoryDialog('forecast'))
+on('openHistory', () => openHistoryDialog())
 
 on('options', () => {
     const tfLabel = (IV_MAP[interval] || IV_MAP['5m']).label
-    if (view === 'forecast') {
-        open('未來預測選項',
-            option('更新行情並預測未來', '同步最新 ' + symSpec(symbolId).name + ' ' + tfLabel + ' 已收盤行情再預測未來 ' + settings.fc_pred_len + ' 根。', 'fcFresh') +
-            option('使用本機行情直接預測', '不重新抓行情，直接以目前本機最新資料預測未來。', 'fcCached') +
-            option('調整輸入根數 / 預測長度 / 路徑數', '自訂 Lookback、未來預測根數與信賴區間路徑數。', 'fcCfg') +
-            option('前往分析實驗室（實戰戰績 / 策略損益）', '檢視歷史預測戰績、策略損益與多模型評測。', 'fcToLab')
-        )
-        on('fcFresh', () => { modal.close(); runForecast(true) })
-        on('fcCached', () => { modal.close(); runForecast(false) })
-        on('fcCfg', forecastConfigDialog)
-        on('fcToLab', () => { modal.close(); switchView('lab') })
-        return
-    }
-    open('回測與預測方式',
+    open('回測與策略選項',
         option('更新並回測最新區間', '抓取最新 ' + symSpec(symbolId).name + ' ' + tfLabel + ' 已收盤行情並回測。', 'fresh') +
-        option('前往「行情預測」預測未來走勢', '以最新已收盤 K 線預測未來尚未發生的行情與信賴區間。', 'toFcOpt') +
+        option('前往「策略系統」市場雷達與競技場', '檢視多週期共振、6 大量化策略回測與即時模擬倉監控。', 'toStratOpt') +
         option('自選歷史時間與長度', '指定歷史起訖日期時間，並自訂輸入根數與預測根數。', 'pickTime') +
         option('使用本機已儲存行情', '保留目前的 CSV，不重新抓取並直接重跑。', 'cached') +
         option('模型與取樣設定', '變更模型、運算裝置與取樣參數。', 'adjust')
     )
     on('fresh', () => { modal.close(); choice = null; run(true) })
-    on('toFcOpt', () => { modal.close(); switchView('forecast'); runForecast(true) })
+    on('toStratOpt', () => { modal.close(); switchView('strategy') })
     on('pickTime', () => timeRangeDialog(false))
     on('cached', () => { modal.close(); run(false) })
     on('adjust', settingDialog)
@@ -1221,25 +884,25 @@ async function localDialog() {
         const files = (await api('data-files')).filter(f => !isVestSource(f.name))
         if (!modal.open || $('dt').textContent !== '選擇本機資料') return
         if (!files.length) throw Error('請先將 CSV 檔放入 Kronos 的 data 資料夾。')
-        $('content').innerHTML = '<label for="localPick">行情檔案</label><select id="localPick"></select><div id="fileDetails"></div><div class="buttons"><button id="localCustom" class="border" disabled>自選時間回測</button><button id="localFc" class="border accent" disabled>預測未來走勢</button><button id="localUse" class="primary" disabled>直接回測</button></div>'
+        $('content').innerHTML = '<label for="localPick">行情檔案</label><select id="localPick"></select><div id="fileDetails"></div><div class="buttons"><button id="localCustom" class="border" disabled>自選時間回測</button><button id="localStrat" class="border accent" disabled>策略系統回測</button><button id="localUse" class="primary" disabled>直接回測</button></div>'
         const sel = $('localPick')
         files.forEach(f => sel.add(new Option(f.name + ' · ' + f.size, f.name)))
         if (files.some(f => f.name === source)) sel.value = source
         async function preview() {
             const f = files.find(f => f.name === sel.value)
-            $('localUse').disabled = $('localCustom').disabled = $('localFc').disabled = true; text('fileDetails', '正在讀取…')
+            $('localUse').disabled = $('localCustom').disabled = $('localStrat').disabled = true; text('fileDetails', '正在讀取…')
             try {
                 const data = await api('load-data', {file_path: f.path}), d = data.data_info
                 if (!modal.open || !$('fileDetails') || sel.value !== f.name) return
                 if (d.rows < 40) throw Error('有效行情只有 ' + d.rows + ' 根，至少需要 40 根。')
                 $('fileDetails').innerHTML = '<div class="previewbox"><div><strong>筆數：</strong>' + d.rows + ' 根（偵測週期：' + esc(d.timeframe) + '）</div><div><strong>時間範圍：</strong>' + dtFull(d.start_date) + ' 至 ' + dtFull(d.end_date) + '</div></div>'
-                $('localUse').disabled = $('localCustom').disabled = $('localFc').disabled = false
+                $('localUse').disabled = $('localCustom').disabled = $('localStrat').disabled = false
             } catch (e) { if ($('fileDetails') && sel.value === f.name) text('fileDetails', e.message) }
         }
         sel.onchange = preview
         on('localUse', () => { source = sel.value; choice = null; current = null; view = 'backtest'; modal.close(); history.pushState(null, '', '/'); refreshTitle(); run(false) })
         on('localCustom', () => { source = sel.value; choice = null; current = null; view = 'backtest'; history.pushState(null, '', '/'); refreshTitle(); timeRangeDialog(false) })
-        on('localFc', () => { source = sel.value; choice = null; currentFc = null; view = 'forecast'; modal.close(); history.pushState(null, '', buildUrl('forecast', source, interval, symbolId)); refreshTitle(); runForecast(false) })
+        on('localStrat', () => { source = sel.value; choice = null; view = 'strategy'; modal.close(); history.pushState(null, '', '/strategy'); refreshTitle(); strategy.activate() })
         await preview()
     } catch (e) { text('content', e.message) }
 }
@@ -1295,8 +958,8 @@ async function run(fresh = true) {
     } catch (e) { note(e.message + (current && view === 'backtest' ? ' 畫面保留上一次結果。' : ''), true) }
     finally { busy = false; refreshTitle() }
 }
-on('run', () => { if (view === 'forecast') runForecast(true); else run(!choice) })
-on('emptyRun', () => run(!choice)); on('fcEmptyRun', () => runForecast(true))
+on('run', () => run(!choice))
+on('emptyRun', () => run(!choice))
 
 // ==================== Live Chart ====================
 const feedPlot = makeLive($('liveCanvas'), ({bar: b, n, skip}) => {
@@ -1387,12 +1050,12 @@ on('refresh', () => refreshFeed(true))
 document.addEventListener('visibilitychange', () => { if (!document.hidden && view === 'live') refreshFeed() })
 
 async function boot() {
-    renderTfBar(); renderLiveSpans(); renderFcLenBar(); scheduleLivePolling(); refreshTitle()
+    renderTfBar(); renderLiveSpans(); scheduleLivePolling(); refreshTitle()
     if (view === 'live') refreshFeed()
     try {
-        const [status, rec, fcRec] = await Promise.all([api('model-status'), api('run-history'), api('forecasts')])
+        const [status, rec] = await Promise.all([api('model-status'), api('run-history')])
         modelStatus = status
-        if (status.dashboard !== 10) {
+        if (status.dashboard !== 11) {
             note('畫面和服務版本不同，請關閉舊版 Kronos 服務視窗，再執行 start_kronos.bat。', true)
             return
         }
@@ -1400,7 +1063,7 @@ async function boot() {
             SYMBOLS = status.symbols
             SYM_MAP = Object.fromEntries(SYMBOLS.map(s => [s.id, s]))
         }
-        runs = rec.runs || []; forecasts = fcRec.forecasts || []
+        runs = rec.runs || []
         let stored; try { stored = JSON.parse(localStorage.getItem(prefs)) } catch {}
         settings.model = status.model_key || 'kronos-small'
         if (stored) {
@@ -1411,16 +1074,10 @@ async function boot() {
             if (stored.device === 'cpu') settings.device = 'cpu'
             if (Number.isInteger(stored.lookback) && stored.lookback >= 20 && stored.lookback <= 2048) settings.lookback = stored.lookback
             if (Number.isInteger(stored.pred_len) && stored.pred_len >= 10 && stored.pred_len <= 360) settings.pred_len = stored.pred_len
-            // 380 saved before fc_rev 2 was the old default, not a choice.
-            const oldDefault = stored.fc_rev !== 2 && stored.fc_lookback === 380
-            if (!oldDefault && Number.isInteger(stored.fc_lookback) && stored.fc_lookback >= 20 && stored.fc_lookback <= 2048) settings.fc_lookback = stored.fc_lookback
-            if (Number.isInteger(stored.fc_pred_len) && stored.fc_pred_len >= 6 && stored.fc_pred_len <= 240) settings.fc_pred_len = stored.fc_pred_len
-            if (Number.isInteger(stored.fc_samples) && stored.fc_samples >= 1 && stored.fc_samples <= 10) settings.fc_samples = stored.fc_samples
         }
         if (!status.gpu) settings.device = 'cpu'
-        ready = true; renderFcLenBar()
+        ready = true
         if (view === 'backtest') await restore(source)
-        else if (view === 'forecast') await restoreForecast(source, null, true)
         else if (view === 'lab') await lab.activate()
         else if (view === 'strategy') await strategy.activate()
     } catch (e) { note(e.message, true) }

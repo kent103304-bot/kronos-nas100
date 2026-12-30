@@ -14,7 +14,6 @@
 <nav aria-label="工作區">
 <a href="/nas100" id="toLive"><i data-i="candle"></i>即時行情</a>
 <a href="/strategy" id="toStrat"><i data-i="shield"></i>策略系統</a>
-<a href="/forecast" id="toFc"><i data-i="spark"></i>行情預測</a>
 <a id="toBt" href="/?market=nas100"><i data-i="chart"></i>歷史回測</a>
 <a href="/lab" id="toLab"><i data-i="lab"></i>分析實驗室</a>
 </nav>
@@ -29,14 +28,13 @@
 </div>
 <div id="quote" hidden><b id="price">—</b><span id="priceMove"></span></div>
 <div class="actions">
-<button class="border accent" id="goForecastBtn" hidden title="前往行情預測並預測未來走勢"><i data-i="spark"></i><span>預測未來</span></button>
+<button class="border accent" id="goStrategyBtn" hidden title="前往量化策略系統與即時市場雷達"><i data-i="shield"></i><span>策略雷達</span></button>
 <button class="border" id="timeRangeBtn" aria-label="自選時間與區間" title="自選回測歷史時間與輸入／預測根數（快捷鍵 T）"><i data-i="calendar"></i><span id="timeRangeText">自選時間</span></button>
 <button class="border" id="settings" aria-label="模型與取樣設定" title="設定模型、運算裝置及取樣"><i data-i="sliders"></i><span id="settingsText">設定</span></button>
 <div class="split"><button class="primary" id="run" disabled><i data-i="play"></i><span>開始回測</span></button><button id="options" aria-label="其他選項" title="其他選項"><i data-i="down"></i></button></div></div>
 </section>
 <section class="tfstrip" id="tfStrip">
 <div class="tfgroup"><span class="tflabel">K 線週期</span><div class="segments" id="tfBar" role="group" aria-label="選擇 K 線週期"></div></div>
-<div class="tfgroup" id="fcLenGroup" hidden><span class="tflabel">預測未來</span><div class="segments" id="fcLenBar" role="group" aria-label="選擇未來預測根數"></div></div>
 <div class="custompill" id="customPill" hidden><i data-i="calendar"></i><span id="customPillText"></span><button id="clearCustom" title="還原為最新區間" aria-label="還原為最新區間"><i data-i="close"></i></button></div>
 </section>
 <div id="note" hidden role="status" aria-live="polite"></div>
@@ -72,56 +70,6 @@
 <div class="statusline"><span id="runInfo"></span><button id="configInfo"><i data-i="info"></i>本次參數</button></div>
 </section>
 <section id="empty" class="panel blank" hidden><i data-i="chart"></i><h1 id="emptyTitle">尚無回測紀錄</h1><p id="emptyText"></p><div class="blankactions"><button class="primary" id="emptyRun">開始回測</button><button class="border" id="emptyTimeBtn"><i data-i="calendar"></i>自選時間與長度</button></div></section>
-
-<!-- Future Forecast Section -->
-<section id="fcSection" hidden>
-<section class="panel" id="fcPlot">
-<div class="head"><div class="heading"><h1>未來走勢預測</h1><span id="fcPeriod"></span></div>
-<div class="flex">
-<button id="fcVerifyBtn" class="spanbtn" title="抓最新真實行情對照此預測的準確度"><i data-i="refresh"></i><span>更新驗證</span></button>
-<div class="segments" id="fcStyleSelect"><button data-view="line" class="on"><i data-i="line"></i>折線</button><button data-view="candle"><i data-i="candle"></i>K 線</button></div>
-<button class="icon" id="fcExpand" title="放大圖表（快捷鍵 F）" aria-label="放大圖表"><i data-i="expand"></i></button></div></div>
-<div class="readings" id="fcReadings">
-<span>基準收盤 <b id="fcAnchorVal">—</b></span>
-<span class="key"><em style="border-top:2px dashed var(--lilac)"></em>預測收盤 <b id="fcPredVal">—</b></span>
-<button id="fcBandKey" class="key" aria-pressed="true"><em class="bandem"></em>信賴區間<b id="fcBandVal">—</b></button>
-<button id="fcActualKey" class="key" aria-pressed="true" hidden><em></em>實際驗證<b id="fcActualVal">—</b></button>
-<span id="fcDelta"></span><span id="fcPointAt"></span>
-</div>
-<div class="plotbox"><canvas id="forecastCanvas" tabindex="0" aria-label="未來走勢預測圖。滾輪縮放、拖曳平移、方向鍵逐筆檢視。"></canvas><div class="tip" id="fcTooltip" hidden></div></div>
-<div class="foot">
-<button id="fcCustomSpan" class="spanbtn" title="指定圖表顯示的起訖時間"><i data-i="calendar"></i>自訂區間</button>
-<button id="fcFullHist" aria-pressed="false"><span class="switch"></span>顯示完整歷史</button>
-<small id="fcPlotInfo"></small>
-</div>
-</section>
-<section class="panel result" id="fcResult">
-<div class="resulthead"><div class="tabs"><button class="on" id="fcOverview">預測摘要</button><button id="fcDetails">逐根預測<span id="fcRowCount">60</span></button></div><button id="fcSave" title="匯出全部未來預測 OHLC、信賴區間與驗證資料"><i data-i="download"></i>匯出 CSV</button></div>
-<div id="fcSummary">
-<div class="metrics">
-<div><button data-metric="fcSignal">多空訊號與共識<i data-i="info"></i></button><strong id="fcSignal">—</strong><span id="fcPaths"></span></div>
-<div><button data-metric="fcTarget">期末預估目標價<i data-i="info"></i></button><strong id="fcTarget">—</strong><span id="fcTargetPct"></span></div>
-<div><button data-metric="fcPeak">預測區間最高<i data-i="info"></i></button><strong id="fcPeak">—</strong><span id="fcPeakTime"></span></div>
-<div><button data-metric="fcTrough">預測區間最低<i data-i="info"></i></button><strong id="fcTrough">—</strong><span id="fcTroughTime"></span></div>
-<div><button data-metric="fcBand">終點信賴區間<i data-i="info"></i></button><strong id="fcBandRange">—</strong><span id="fcBandWidth"></span></div>
-<div><button data-metric="fcVerify">事後真實行情驗證<i data-i="info"></i></button><strong id="fcVerifyVal">待驗證</strong><span id="fcVerifySub"></span></div>
-</div>
-<div class="metrics fctrack">
-<div><button data-metric="fcTrack">模型過去平均誤差<i data-i="info"></i></button><strong id="fcTrackErr">—</strong><span id="fcTrackCount"></span></div>
-<div><button data-metric="fcNaive">假設價格不變的誤差<i data-i="info"></i></button><strong id="fcTrackNaive">—</strong><span id="fcTrackWins"></span></div>
-<div><button data-metric="fcTrackDir">過去方向命中<i data-i="info"></i></button><strong id="fcTrackDir">—</strong><span id="fcTrackDirSub"></span></div>
-<p id="fcTrackNote"></p>
-</div>
-<div class="explain"><i data-i="spark"></i><span id="fcSentence"></span><span id="fcVerifyBadge" class="trendbadge" hidden></span><button id="fcRefreshVerify">對照真實行情<i data-i="right"></i></button></div>
-</div>
-<div id="fcTableArea" hidden>
-<div class="tablewrap"><table><thead><tr><th>時間</th><th>預測開盤</th><th>預測最高</th><th>預測最低</th><th>預測收盤</th><th>信賴區間</th><th>預期漲跌</th><th>實際驗證</th></tr></thead><tbody id="fcRows"></tbody></table></div>
-<div class="pager"><span>點選時間可於上方圖表定位；時間經過後點「更新驗證」自動帶入真實收盤價</span><button id="fcPrev" aria-label="上一頁"><i data-i="left"></i></button><b id="fcPage"></b><button id="fcNext" aria-label="下一頁"><i data-i="right"></i></button></div>
-</div>
-</section>
-<div class="statusline"><span id="fcRunInfo"></span><div class="flex"><button id="fcConfigInfo"><i data-i="info"></i>本次預測參數</button><button id="fcOpenList"><i data-i="clock"></i>全部預測紀錄</button></div></div>
-</section>
-<section id="fcEmpty" class="panel blank" hidden><i data-i="spark"></i><h1 id="fcEmptyTitle">尚未執行未來行情預測</h1><p id="fcEmptyText"></p><div class="blankactions"><button class="primary" id="fcEmptyRun">開始預測未來</button><button class="border" id="fcEmptyHistory"><i data-i="clock"></i>檢視過去預測紀錄</button></div></section>
 
 <!-- Live Market Section -->
 <section id="market" hidden>

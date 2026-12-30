@@ -1,9 +1,8 @@
-// Analytics Lab module: Forecast Scorecard, Strategy PnL Simulator, Multi-Model Benchmark,
+// Analytics Lab module: Multi-Model Benchmark, Strategy PnL Simulator,
 // Background Auto-Collector & Fine-tune Config Generator.
 
-export function createLab({root, api, note, esc, fmt, dt, getContext, ensureModel, openForecastById, onBusyChange}) {
-    let tab = 'scorecard'
-    let scorecard = null
+export function createLab({root, api, note, esc, fmt, dt, getContext, ensureModel, onBusyChange}) {
+    let tab = 'benchmark'
     let strategyRes = null
     const reports = new Map()
     let collectorState = null
@@ -108,17 +107,6 @@ export function createLab({root, api, note, esc, fmt, dt, getContext, ensureMode
         badge(yy(lastEq), fmt(lastEq, 0), col)
     }
 
-    async function loadScorecard(refresh = false) {
-        try {
-            if (refresh) note('正在抓取最新真實行情並更新所有預測的實戰成績…')
-            scorecard = await api('forecast-scorecard' + (refresh ? '?refresh=1' : ''))
-            if (refresh) note()
-        } catch (e) {
-            note(e.message, true)
-        }
-        render()
-    }
-
     async function loadBenchmarks() {
         try {
             const res = await api('benchmarks')
@@ -142,61 +130,8 @@ export function createLab({root, api, note, esc, fmt, dt, getContext, ensureMode
 
     async function activate() {
         render()
-        if (tab === 'scorecard') await loadScorecard(false)
-        else if (tab === 'benchmark') await loadBenchmarks()
+        if (tab === 'benchmark') await loadBenchmarks()
         else if (tab === 'data') await loadCollectorAndFt()
-    }
-
-    function scorecardHtml() {
-        if (!scorecard) return '<div class="panel blank"><p>正在載入預測實戰戰績…</p></div>'
-        const s = scorecard.summary
-        const bd = scorecard.breakdown || []
-        const recs = scorecard.records || []
-        return `
-        <section class="panel">
-          <div class="head">
-            <div class="heading"><h1>實戰預測戰績總覽</h1><span class="sub">彙整所有已保存的未來行情預測與事後真實驗證結果</span></div>
-            <div class="flex"><button id="scRefresh" class="border" ${labBusy ? 'disabled' : ''}>重新對照最新真實行情</button></div>
-          </div>
-          <div class="metrics">
-            <div><button type="button">累積未來預測</button><strong>${s.total_forecasts}</strong><span>筆（已驗證 ${s.verified_forecasts} / 待驗證 ${s.pending_forecasts}）</span></div>
-            <div><button type="button">實戰驗證總根數</button><strong>${s.total_verified_bars}</strong><span>根已收盤 K 線</span></div>
-            <div><button type="button">實戰平均誤差率</button><strong>${s.avg_mape != null ? fmt(s.avg_mape, 3) : '—'}</strong><span>%</span></div>
-            <div><button type="button">信賴區間帶命中</button><strong>${s.avg_in_band_pct != null ? fmt(s.avg_in_band_pct, 1) : '—'}</strong><span>%（真實價落於帶內）</span></div>
-            <div><button type="button">逐根方向勝率</button><strong>${s.avg_dir_acc != null ? fmt(s.avg_dir_acc, 1) : '—'}</strong><span>%</span></div>
-            <div><button type="button">整體趨勢命中</button><strong>${s.trend_win_rate != null ? fmt(s.trend_win_rate, 1) : '—'}</strong><span>%（${s.trend_hits}/${s.trend_total}）</span></div>
-          </div>
-        </section>
-        ${bd.length ? `
-        <section class="panel result">
-          <div class="head" style="padding-bottom:12px"><div class="heading"><h2>各模型 × 標的 × 週期實戰表現</h2></div></div>
-          <div class="tablewrap"><table>
-            <thead><tr><th>組合</th><th>筆數</th><th>已驗證根數</th><th>平均誤差率</th><th>帶內命中率</th><th>逐根方向</th><th>整體趨勢命中</th></tr></thead>
-            <tbody>${bd.map(g => `<tr>
-              <td>${esc(g.group)}</td><td>${g.count}</td><td>${g.bars}</td>
-              <td>${g.avg_mape != null ? fmt(g.avg_mape, 3) + '%' : '—'}</td>
-              <td class="mint">${g.avg_in_band != null ? fmt(g.avg_in_band, 1) + '%' : '—'}</td>
-              <td>${g.avg_dir_acc != null ? fmt(g.avg_dir_acc, 1) + '%' : '—'}</td>
-              <td>${g.trend_win_rate != null ? fmt(g.trend_win_rate, 0) + '% (' + g.trend_hits + '/' + g.trend_total + ')' : '—'}</td>
-            </tr>`).join('')}</tbody>
-          </table></div>
-        </section>` : ''}
-        <section class="panel result">
-          <div class="head" style="padding-bottom:12px"><div class="heading"><h2>全部未來預測追蹤表</h2><span class="sub">點擊時間可直接跳轉檢視對照圖表</span></div></div>
-          ${recs.length ? `<div class="tablewrap"><table>
-            <thead><tr><th>建立時間</th><th>標的 / 週期</th><th>模型</th><th>訊號 / 預期</th><th>進度</th><th>實戰 MAE</th><th>帶內命中</th><th>方向</th></tr></thead>
-            <tbody>${recs.map((r, i) => `<tr>
-              <td><button class="linkbtn" data-openfc="${esc(r.id)}">${dt(r.created)}</button></td>
-              <td>${esc(r.symbol_id)} · ${esc(r.interval)}</td>
-              <td>${esc(r.model || '—')}</td>
-              <td>${!r.signal_reliable ? '<span class="sub">無可靠訊號</span>' : r.signal === 'bullish' ? '<span class="sig-bull">偏多 ▲</span>' : r.signal === 'bearish' ? '<span class="sig-bear">偏空 ▼</span>' : '盤整'} ${r.expected_pct != null ? (r.expected_pct >= 0 ? '+' : '') + fmt(r.expected_pct, 2) + '%' : ''}</td>
-              <td>${r.matched}/${r.total}</td>
-              <td>${r.mae != null ? fmt(r.mae, 2) : '待驗證'}</td>
-              <td class="mint">${r.in_band_pct != null ? fmt(r.in_band_pct, 0) + '%' : '—'}</td>
-              <td class="${r.trend_hit === true ? 'hit' : r.trend_hit === false ? 'miss' : ''}">${r.trend_hit === true ? '命中 ✓' : r.trend_hit === false ? '相反 ✕' : '—'}</td>
-            </tr>`).join('')}</tbody>
-          </table></div>` : '<div class="blank"><p>尚無未來預測紀錄。請先切到「行情預測」頁執行一次未來預測。</p></div>'}
-        </section>`
     }
 
     function strategyHtml() {
@@ -410,14 +345,12 @@ export function createLab({root, api, note, esc, fmt, dt, getContext, ensureMode
         }
         root.innerHTML = `
         <div class="labtabs">
-          <button data-ltab="scorecard" class="${tab === 'scorecard' ? 'on' : ''}">實戰戰績表</button>
-          <button data-ltab="strategy" class="${tab === 'strategy' ? 'on' : ''}">策略損益回測</button>
           <button data-ltab="benchmark" class="${tab === 'benchmark' ? 'on' : ''}">多模型基準評測</button>
+          <button data-ltab="strategy" class="${tab === 'strategy' ? 'on' : ''}">模型策略回測</button>
           <button data-ltab="data" class="${tab === 'data' ? 'on' : ''}">資料收集與微調</button>
         </div>
         <div class="labbody">${
-            tab === 'scorecard' ? scorecardHtml()
-            : tab === 'strategy' ? strategyHtml()
+            tab === 'strategy' ? strategyHtml()
             : tab === 'benchmark' ? benchmarkHtml()
             : dataAndFinetuneHtml()
         }</div>`

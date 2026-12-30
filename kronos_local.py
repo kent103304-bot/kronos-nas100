@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ['HF_HUB_OFFLINE'] = '1'
 ROOT = Path(__file__).resolve().parent
-DASHBOARD_VERSION = 10
+DASHBOARD_VERSION = 11
 PORT = 7070
 URL = f'http://127.0.0.1:{PORT}'
 
@@ -26,7 +26,7 @@ if __name__ == '__main__':
         pass
 
 from webui import app as ui
-from flask import request, abort, send_file, send_from_directory, g, jsonify
+from flask import request, abort, send_file, send_from_directory, g, jsonify, redirect
 from threading import Lock
 import torch
 import vest_nas100
@@ -53,6 +53,7 @@ forecast.install(app, ui, _get_active_key)
 analytics.install(app, ui, _get_active_key)
 alerts.install(app)
 strategy_engine.install(app, ui)
+app.view_functions['forecast_page'] = lambda: redirect('/strategy')
 
 UI = ROOT / 'kronos_ui'
 
